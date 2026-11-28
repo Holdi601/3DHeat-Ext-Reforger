@@ -32,6 +32,26 @@ TOWN_TYPES = {"name city": "city", "name town": "town", "name village": "village
               "city": "city", "town": "town", "village": "village", "settlement": "settlement"}
 
 
+def _entries(block: str) -> list[str]:
+    """The quoted entries of a block, one a line; a line ending in a backslash goes on in the next (one text)."""
+    out: list[str] = []
+    going = False
+    for line in block.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        more = line.endswith("\\")
+        if more:
+            line = line[:-1].rstrip()
+        part = "".join(_QUOTED.findall(line)).replace('\\"', '"')
+        if going:
+            out[-1] += part
+        else:
+            out.append(part)
+        going = more
+    return out
+
+
 def string_table(fs) -> dict[str, str]:
     """English texts by id from the text string table (parallel `Ids` and text lists)."""
     path = next((p for p in fs.names.values() if p.lower() == "language/localization.en_us.conf"), None)
@@ -40,7 +60,7 @@ def string_table(fs) -> dict[str, str]:
     text = fs.read(path).decode("utf-8", "replace")
     blocks: list[tuple[str, list[str]]] = []
     for m in re.finditer(r"^ (\w+) \{\n(.*?)^ \}", text, re.M | re.S):
-        blocks.append((m.group(1), [s.replace('\\"', '"') for s in _QUOTED.findall(m.group(2))]))
+        blocks.append((m.group(1), _entries(m.group(2))))
     ids = next((v for k, v in blocks if k.lower() == "ids"), None)
     if not ids:
         return {}

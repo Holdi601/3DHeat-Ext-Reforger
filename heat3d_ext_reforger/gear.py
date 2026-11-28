@@ -5,7 +5,19 @@ Vehicles are the prefabs under `Prefabs/Vehicles/<kind>/<model>/` (not their par
 each with its model folder, kind (wheeled, tracked, helicopter, boat), the faction its `faction affiliation` names
 (followed up the chain of parent prefabs), the model (`.xob`) it is drawn with, and the real vehicle it stands for.
 Weapons are the prefabs under `Prefabs/Weapons/` that are weapons (rifles, machine guns, handguns, launchers,
-grenades, mortars, heavy and aircraft weapons), with their class. Everything is plain text in the game's archives.
+grenades, mortars, heavy and aircraft weapons, explosives and mines, flares), with their class.
+Also, each by its folder (`class`), with the faction it belongs to where the prefab says:
+
+* magazines and belts (`kind` `magazine`, `Prefabs/Weapons/Magazines/`) and cartridges (`ammo`, `.../Ammo/`);
+* weapon attachments (`attachment`): optics, muzzle devices, underbarrel launchers, handguards, bayonets, mounts,
+  stocks and camouflage;
+* equipment (`equipment`, `Prefabs/Items/`): binoculars, compasses, maps, radios, watches, flashlights, canteens,
+  detonators, medical kits and supplies, mine flags, sandbags and barbed wire, tripods, tents, jerrycans; backpacks
+  are `backpack`;
+* clothing (`helmet`, `headgear`, `vest`, `uniform`, `gloves`, `boots`, `eyewear`, `Prefabs/Characters/`);
+* soldiers and civilians (`man`, `Prefabs/Characters/Factions/<side>/<faction>/`), with their side and faction.
+
+Everything is plain text in the game's archives.
 """
 
 from __future__ import annotations
@@ -28,7 +40,7 @@ REAL = {
 KIND_DOMAIN = {"wheeled": "ground", "tracked": "ground", "helicopters": "air", "planes": "air", "boats": "sea"}
 WEAPON_CLASS = {"rifles": "rifle", "machineguns": "lmg", "handguns": "pistol", "launchers": "launcher",
                 "grenades": "grenade", "mortars": "mortar", "heavyweapons": "heavy", "aircraftweapons": "aircraft",
-                "cannons": "cannon", "explosives": "explosive"}
+                "cannons": "cannon", "explosives": "explosive", "flares": "flare"}
 SKIP_DIRS = re.compile(r"/(VehParts|Lights|Dst|Dbr|Probes|Core|Generic|Conflict_Variants|Attachments)/", re.I)
 _PARENT = re.compile(r'^\s*\w+\s*:\s*"(?:\{[0-9A-F]+\})?([^"]+)"', re.M)
 _FACTION = re.compile(r'"faction affiliation"\s+"([^"]+)"')
@@ -72,9 +84,89 @@ def build(fs: FileSystem) -> list[dict]:
         if not cls or SKIP_DIRS.search(path) or re.search(r"_base$|base_", parts[-1][:-3], re.I):
             continue
         stem = parts[-1][:-3]
+        if _NOT_ITEM.search(stem):
+            continue
         name = re.sub(r"^(Rifle|MG|Handgun|Launcher|Grenade|Mortar|Weapon)_", "", stem).replace("_", " ")
         items.append({"id": stem, "kind": "weapon", "name": name, "class": cls, "nation": _follow(fs, path, _FACTION),
                       "key": name, "prefab": path})
+    return items + equipment(fs)
+
+
+#: Prefabs that are no item of their own: bases, parts and effects, previews, opened or test variants.
+_NOT_ITEM = re.compile(r"_base$|base_|^base|_basic_base|EffectModule|_open$|Preview|^Test|_test$", re.I)
+_NOT_ITEM_DIR = re.compile(r"/(Core|Test|Tests|Preview|dst|Dbr|Dst|Debris|Parts|Campaign|Tutorial|CaptureAndHold)/", re.I)
+#: Item folders: (prefix, kind, class by the next folder's name or None for a fixed class, fixed class).
+ITEM_FOLDERS = [
+    ("Prefabs/Weapons/Magazines/", "magazine", None, "magazine"),
+    ("Prefabs/Weapons/Ammo/", "ammo", None, "cartridge"),
+    ("Prefabs/Weapons/Attachments/", "attachment", {"optics": "optic", "muzzle": "muzzle", "underbarrel": "underbarrel",
+                                                    "handguards": "handguard", "bayonets": "bayonet", "mounts": "mount",
+                                                    "stocks": "stock", "camouflage": "camouflage"}, "attachment"),
+    ("Prefabs/Items/Equipment/", "equipment", {
+        "accessories": "accessory", "backpacks": "backpack", "kits": "kit", "tripods": "tripod", "maps": "map",
+        "radios": "radio", "detonators": "detonator", "binoculars": "binocular", "canteens": "canteen",
+        "watches": "watch", "mortars": "mortar-part", "tents": "tent", "ballistictable": "ballistic-table",
+        "flashlights": "flashlight", "compass": "compass"}, "item"),
+    ("Prefabs/Items/Medicine/", "equipment", None, "medical"),
+    ("Prefabs/Items/Demining/", "equipment", None, "mine-flag"),
+    ("Prefabs/Items/Misc/", "equipment", {"barbedtape": "fortification", "sandbags": "fortification"}, None),
+    ("Prefabs/Items/Fuel/", "equipment", None, "jerrycan"),
+    ("Prefabs/Characters/HeadGear/", "headgear", None, "headgear"),
+    ("Prefabs/Characters/Vests/", "vest", None, "vest"),
+    ("Prefabs/Characters/Uniforms/", "uniform", None, "uniform"),
+    ("Prefabs/Characters/Handwear/", "gloves", None, "gloves"),
+    ("Prefabs/Characters/Footwear/", "boots", None, "boots"),
+    ("Prefabs/Characters/Eyewear/", "eyewear", None, "eyewear"),
+]
+SIDES = {"blufor": "west", "opfor": "east", "indfor": "guer", "civ": "civ"}
+
+
+def _name(stem: str) -> str:
+    return re.sub(r"^(Character|Magazine|Box|Ammo|Helmet|Hat|Vest|Jacket|Shirt|Pants)_", "", stem).replace("_", " ")
+
+
+def equipment(fs: FileSystem) -> list[dict]:
+    """Magazines, ammunition, attachments, equipment, clothing and soldiers, each prefab once (the first folder wins)."""
+    items: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for prefix, kind, by_folder, fixed in ITEM_FOLDERS:
+        for path in sorted(fs.find(prefix, ".et")):
+            if not path.startswith(prefix) or _NOT_ITEM_DIR.search(path):
+                continue
+            stem = path.rsplit("/", 1)[-1][:-3]
+            if _NOT_ITEM.search(stem):
+                continue
+            rest = path[len(prefix):].split("/")
+            cls = fixed
+            if by_folder is not None and len(rest) > 1:
+                cls = by_folder.get(rest[0].lower(), fixed)
+            if cls is None:
+                continue
+            k = kind
+            if kind == "headgear" and stem.lower().startswith("helmet"):
+                k = cls = "helmet"
+            if cls == "backpack":
+                k = "backpack"
+            if (k, stem.lower()) in seen:
+                continue
+            seen.add((k, stem.lower()))
+            item = {"id": stem, "kind": k, "name": _name(stem), "class": cls, "key": _name(stem), "prefab": path}
+            nation = _follow(fs, path, _FACTION)
+            if nation:
+                item["nation"] = nation
+            items.append(item)
+    prefix = "Prefabs/Characters/Factions/"
+    for path in sorted(fs.find(prefix, ".et")):
+        rest = path[len(prefix):].split("/")
+        stem = rest[-1][:-3]
+        if not path.startswith(prefix) or len(rest) < 3 or _NOT_ITEM_DIR.search(path) or _NOT_ITEM.search(stem):
+            continue
+        if re.search(r"BaseLoadout|_Base", stem, re.I) or ("man", stem.lower()) in seen:
+            continue
+        seen.add(("man", stem.lower()))
+        items.append({"id": stem, "kind": "man", "name": _name(stem), "class": "soldier" if rest[0].lower() != "civ" else "civilian",
+                      "key": _name(stem), "side": SIDES.get(rest[0].lower(), ""), "faction": rest[1],
+                      "nation": _follow(fs, path, _FACTION) or rest[1], "prefab": path})
     return items
 
 
@@ -190,7 +282,8 @@ def cmd_catalog(args) -> int:
 
 
 def add_verbs(sub) -> None:
-    p = sub.add_parser("catalog", help="every vehicle and weapon prefab of your install -> catalog.json")
+    p = sub.add_parser("catalog", help="every vehicle, weapon, item, piece of clothing and soldier prefab of your "
+                                       "install -> catalog.json")
     p.add_argument("-o", "--out", help="the .json to write (default <HEAT3D_LEVELS>/arma-reforger/catalog.json)")
     p.add_argument("--game", help="the Arma Reforger folder")
     p.set_defaults(run=cmd_catalog)

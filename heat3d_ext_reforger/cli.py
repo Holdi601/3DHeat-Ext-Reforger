@@ -128,6 +128,9 @@ def parser() -> argparse.ArgumentParser:
     from . import levels
 
     levels.add_verbs(sub)
+    from . import course
+
+    course.add_verbs(sub)
     p = sub.add_parser("identify", help="say whether a file is an Enfusion archive, terrain, world file or texture")
     p.add_argument("path", type=Path)
     return ap
@@ -171,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         update.startup("heat3d_ext_reforger")
     except Exception:  # an update check never stops an export
         pass
-    if args.verb in ("catalog", "models", "status", "all", "layouts", "extract"):
+    if args.verb in ("catalog", "models", "status", "all", "layouts", "extract", "track", "courses"):
         return args.run(args)
     from . import enfusionworld
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0
+
+- What's new: the rally stages as race courses. `courses` (and the extractors manager, as content of its own)
+  writes every rally stage of your install - seven with the Rally DLC: Airport Run and Lighthouse Race on Arland,
+  Coast to Coast, Gift of Coal and Mineraly Descent on Kolguyev, Southern Serpentines and Northern Forest on Everon -
+  as `courses/<Stage>.glb`: the ground round the stage from its map, the stage's line as a road, gates at the start,
+  each checkpoint and the finish, with the stage's name, length, checkpoints and medal times. It lies on the map's
+  level exactly. The world reader also reads the lists of objects an entity's properties hold (spline points, race
+  records).
+- The catalogue also lists magazines and belts, cartridges, weapon attachments (optics, muzzle devices,
+  underbarrel launchers, bayonets ...), equipment (binoculars, compasses, maps, radios, watches, flashlights,
+  detonators, medical kits and supplies, mine flags, sandbags, barbed wire, tripods, tents, jerrycans), backpacks,
+  headgear and helmets, vests, uniforms, gloves, boots, eyewear and the soldiers and civilians of each faction, and
+  flares; a mine's effect prefab is no longer listed as a weapon.
+- The extractors manager notices new content: the catalogue, the vehicle model pack and every rally stage are
+  content of their own, and it compares the catalogue's item ids with the install's.
+- Maps extracted from the command line are recorded for the extractors manager too; `track` records maps extracted
+  before that (current ones as current, ones a game update changed as changed), so the window no longer calls them
+  "made by an older version". It writes only that record.
+- Place names in layouts again: the game's string table now continues long texts over several lines, which left the
+  whole table unread (every place without its name).
+
 ## 0.6.0
 
 - Its own icon: the 3DHeat cube with a text badge for its game (letters in 3DHeat's colours), as the

@@ -12,17 +12,31 @@ The other pages explain each command step by step.
 
 ```text
 usage: heat3d-reforger-maps [-h] [--version]
-                            {worlds,enfusion-worlds,world,enfusion-world,identify} ...
+                            {worlds,enfusion-worlds,world,enfusion-world,catalog,models,status,all,extract,track,layouts,courses,identify} ...
 
 Arma Reforger worlds (Enfusion) from your own install into 3DHeat levels.
 
 positional arguments:
-  {worlds,enfusion-worlds,world,enfusion-world,identify}
+  {worlds,enfusion-worlds,world,enfusion-world,catalog,models,status,all,extract,track,layouts,courses,identify}
     worlds (enfusion-worlds)
                         list the worlds of an installed Arma Reforger
     world (enfusion-world)
                         export an Arma Reforger world: terrain, its colour, the sea,
                         building boxes
+    catalog             every vehicle, weapon, item, piece of clothing and soldier
+                        prefab of your install -> catalog.json
+    models              every catalogued vehicle's model -> a local model pack for the
+                        viewer
+    status              every map: new, changed, outdated, missing, current or removed
+    all                 every map status does not call current: level, layouts,
+                        manifest entry
+    extract             maps by state or id, for the extractors manager
+    track               record maps extracted before the extractors manager kept a
+                        record (writes no level)
+    layouts             a world's places, bases, relays and spawns as
+                        <World>.layouts.json
+    courses             the rally stages as race courses: <levels>/arma-
+                        reforger/courses/<Stage>.glb
     identify            say whether a file is an Enfusion archive, terrain, world file
                         or texture
 

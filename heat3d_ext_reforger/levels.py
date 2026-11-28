@@ -169,6 +169,9 @@ def export_one(install: Path, fs, w: dict, folder: Path, args, log=print) -> int
     except Exception as exc:  # noqa: BLE001 - layouts never cost the level
         places = {"error": str(exc)}
     record(install, fs, w["world"], files, folder, groundSpacing=spacing, structures=report.structures)
+    from .track import kit_record
+
+    kit_record(install, fs, w["world"], files, folder)
     log(f"{w['id']} -> {out}: {report.ground_triangles:,} ground triangles at {spacing:g} m, "
         f"{report.structures:,} structure boxes, {report.water_triangles:,} water triangles; layouts {places}")
     return 0
@@ -247,6 +250,18 @@ def cmd_layouts(args) -> int:
     return 0
 
 
+def cmd_track(args) -> int:
+    """The extractors manager's record for maps extracted before it kept one (writes only that record)."""
+    from .track import track
+
+    install, fs = _open(args)
+    if install is None:
+        return 2
+    done = track(install, fs, levels_folder(args, install))
+    print(f"{len(done)} maps recorded" if done else "nothing to record: every extracted map is recorded")
+    return 0
+
+
 def add_verbs(sub) -> None:
     common = [("--install", dict(type=Path, default=None, help="the game's folder, if not in a Steam library")),
               ("--levels", dict(default=None, help="the levels folder (default $HEAT3D_LEVELS/arma-reforger, else ./arma-reforger)")),
@@ -280,6 +295,11 @@ def add_verbs(sub) -> None:
     p.add_argument("--no-structures", action="store_true")
     p.add_argument("--trees", action="store_true")
     p.set_defaults(run=cmd_extract)
+    p = sub.add_parser("track", help="record maps extracted before the extractors manager kept a record "
+                                     "(writes no level)")
+    for flag, kw in common[:2]:
+        p.add_argument(flag, **kw)
+    p.set_defaults(run=cmd_track)
     p = sub.add_parser("layouts", help="a world's places, bases, relays and spawns as <World>.layouts.json")
     p.add_argument("world")
     for flag, kw in common[:2]:
