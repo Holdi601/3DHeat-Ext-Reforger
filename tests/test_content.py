@@ -129,3 +129,13 @@ def test_track_verb(tmp_path, capsys):
     folder = tmp_path / "levels" / "arma-reforger"
     assert cli.main(["track", "--install", str(root), "--levels", str(folder)]) == 0
     assert "nothing to record" in capsys.readouterr().out
+
+
+def test_existing_outputs_by_kind(tmp_path):
+    out = tmp_path / "levels" / "arma-reforger"
+    src = {k: spec._content_source(i, i, [], k) for i, k in (("catalog", "catalog"), ("models", "models"),
+                                                              ("Rally_X_Y", "course"))}
+    assert spec._existing(out, src["catalog"]) == [out / "catalog.json"]
+    assert spec._existing(out, src["models"]) == [tmp_path / "levels" / "model-packs" / "arma-reforger" / "model-pack.json"]
+    assert spec._existing(out, src["course"]) == [out / "courses" / "Rally_X_Y.glb"]
+    assert spec._existing(out, spec.MapSource("Eden", "Everon", [])) == [out / "Eden.glb"]

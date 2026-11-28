@@ -135,6 +135,19 @@ def _catalog_items(game: Path) -> dict[str, list[str]]:
     return {k: sorted(v) for k, v in sorted(out.items())}
 
 
+def _existing(out: Path, m: MapSource) -> list[Path]:
+    """What an entry extracted before the app kept a record left: a map's glb, the catalogue, the pack's index, a
+    course's glb."""
+    kind = getattr(m, "kind", "map")
+    if kind == "catalog":
+        return [Path(out) / "catalog.json"]
+    if kind == "models":
+        return [Path(out).parent / "model-packs" / "arma-reforger" / "model-pack.json"]
+    if kind == "course":
+        return [Path(out) / "courses" / f"{m.id}.glb"]
+    return [Path(out) / f"{m.id}.glb"]
+
+
 def _adopt(game: Path, m: MapSource, out: Path):
     from .track import adopt
 
@@ -171,7 +184,7 @@ SPEC = Spec(
     games=[_game_spec(
         key="arma-reforger", label="Arma Reforger", find=_find, subdir="arma-reforger", build=_build,
         maps=_maps, extract=_extract,
-        existing_outputs=lambda out, m: [out / f"{m.id}.glb"],
+        existing_outputs=_existing,
         output_version="0.4.0",
         platforms=("windows-x64", "linux-x64"),
         contents=_contents, extract_content=_extract_content, catalog_items=_catalog_items, adopt=_adopt,

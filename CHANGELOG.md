@@ -2,6 +2,10 @@
 
 ## 0.7.0
 
+- The window and command line from the shared 3DHeat app: content beside maps (state per catalogue, model pack and
+  course, and the item ids new in the install), `extract --content`, and `check-new` - the unattended check the
+  3DHeat app runs every few hours while the game is not running, extracting only what is new without replacing
+  anything; a tray notice when there is something new.
 - What's new: the rally stages as race courses. `courses` (and the extractors manager, as content of its own)
   writes every rally stage of your install - seven with the Rally DLC: Airport Run and Lighthouse Race on Arland,
   Coast to Coast, Gift of Coal and Mineraly Descent on Kolguyev, Southern Serpentines and Northern Forest on Everon -
