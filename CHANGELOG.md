@@ -31,6 +31,11 @@
   "made by an older version". It writes only that record.
 - Place names in layouts again: the game's string table now continues long texts over several lines, which left the
   whole table unread (every place without its name).
+- Maps and content extracted before the extract record (`.heat3d-extract.json`) existed are judged by
+  the tool's own record (the kit's `adopt` hook): current ones are recorded with the version that made
+  them, changed ones are offered again; without an answer, outputs newer than their game files count as
+  current (`"untracked": true` in `status --json`). A game file rewritten within the same second as its
+  record is compared by its content.
 
 ## 0.6.0
 
