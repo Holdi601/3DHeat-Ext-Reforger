@@ -447,16 +447,20 @@ def cmd_courses(args) -> int:
                       f"{r['length_m'] / 1000:.1f} km, {r['gates']} gates")
         return 0
     terrains: dict = {}
+    from .track import kit_record_content
+
     failed = 0
     for st in found:
         if (courses_folder(levels) / f"{st.id}.glb").is_file() and not args.force:
             print(f"{st.id}: already extracted (--force writes it again)")
             continue
         try:
-            export(install, fs, st, levels, terrains)
+            out = export(install, fs, st, levels, terrains)
         except (LookupError, EnfusionError, ValueError) as exc:
             failed += 1
             print(f"{st.id}: not extracted: {exc}", file=sys.stderr)
+            continue
+        kit_record_content(install, st.id, st.name, sources_of(fs, st), [out], levels)
     return 1 if failed else 0
 
 

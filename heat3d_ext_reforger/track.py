@@ -94,3 +94,20 @@ def track(install: Path, fs, folder: Path, log=print) -> dict[str, str]:
     if done:
         man.save()
     return done
+
+
+def kit_record_content(install: Path, cid: str, title: str, sources: list[Path], files: list[Path],
+                       folder: Path) -> None:
+    """The app's record of one content entry this tool just wrote (key `content:<id>`). Never fails the export."""
+    try:
+        from . import __version__
+        from .app.manifest import Manifest
+        from .app.spec import MapSource
+        from .levels import game_build
+
+        man = Manifest(folder, SPEC_ID)
+        man.record(install, MapSource(f"content:{cid}", title, list(sources)), files, __version__,
+                   game_build(install), folder.parent)
+        man.save()
+    except Exception:  # noqa: BLE001 - the output is written; the record is a convenience
+        pass

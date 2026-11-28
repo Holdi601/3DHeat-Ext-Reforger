@@ -116,6 +116,10 @@ def test_course_glb_and_content(tmp_path, capsys):
     names = [n["name"] for n in doc["nodes"]]
     assert names[:2] == ["ground:Rally_Isle_Hill", "road:Rally_Isle_Hill"]
     assert {"structure:start", "structure:checkpoint", "structure:finish"} <= set(names)
+    from heat3d_ext_reforger.app.manifest import Manifest
+
+    entry = Manifest(levels, "heat3d-reforger").entries["content:Rally_Isle_Hill"]
+    assert entry["outputs"] == ["arma-reforger/courses/Rally_Isle_Hill.glb"]
     x = doc["asset"]["extras"]
     assert x["level"] == "Isle" and x["name"] == "Hill Climb" and x["length_m"] == 8 and len(x["gates"]) == 3
     assert x["source"].startswith("heat3d-reforger-maps") and x["frame"]["z"] == "north"
