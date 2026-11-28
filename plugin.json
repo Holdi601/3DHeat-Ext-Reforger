@@ -1,0 +1,77 @@
+{
+  "format": "3dheat-plugin",
+  "version": 1,
+  "id": "reforger",
+  "name": "Arma Reforger",
+  "kind": "game",
+  "what": "The worlds of your install as 3D levels, and the vehicle and weapon catalogue",
+  "games": [
+    {
+      "id": "reforger",
+      "name": "Arma Reforger"
+    }
+  ],
+  "platforms": [
+    "windows-x64",
+    "linux-x64"
+  ],
+  "icon": "icon-64.png",
+  "programs": [
+    {
+      "id": "heat3d-reforger",
+      "repo": "Holdi601/3DHeat-Ext-Reforger",
+      "verbs": {
+        "check": [
+          "--check",
+          "--json"
+        ],
+        "status": [
+          "status",
+          "--json"
+        ],
+        "extract": [
+          "extract",
+          "{maps}",
+          "--progress-json"
+        ],
+        "catalog": [
+          "heat3d-reforger-maps",
+          "catalog"
+        ]
+      }
+    }
+  ],
+  "capabilities": {
+    "maps": {
+      "program": "heat3d-reforger"
+    },
+    "catalogue": {
+      "program": "heat3d-reforger",
+      "verb": "catalog"
+    }
+  },
+  "newContent": {
+    "verb": "status",
+    "everyHours": 6,
+    "whileGameClosed": true,
+    "autoExtract": [
+      "new"
+    ]
+  },
+  "requirements": [
+    {
+      "id": "game",
+      "label": "The game installed on this computer",
+      "auto": false
+    }
+  ],
+  "detect": {
+    "steam": [
+      "Arma Reforger"
+    ],
+    "processes": [
+      "ArmaReforgerSteam.exe",
+      "ArmaReforger.exe"
+    ]
+  }
+}
