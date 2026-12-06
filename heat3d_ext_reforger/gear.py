@@ -225,8 +225,10 @@ def cmd_models(args) -> int:
                 continue
             pivots = {k: [round(float(x), 4) for x in v] for k, v in b.pivots.items() if not k.startswith("_")}
             # The game's own levels: full = every model's finest whole, coarse = their next, far = the first after
-            # that with enough triangles (`pick_levels`, on the models' own counts).
-            chosen = pick_levels([builder.level_triangles_of(b, k) for k in range(builder.level_count(b))])
+            # that within 600 to 8,000 triangles, on a real level of the body (`pick_levels`, on the models' own counts).
+            count = builder.level_count(b)
+            main = [builder.level_triangles(b.models[0], k) for k in range(builder.levels(b.models[0]))]
+            chosen = pick_levels([builder.level_triangles_of(b, k) for k in range(count)], main)
             levels = [merged_parts(builder.build(it["prefab"], k)) for k in chosen[1:]]
             e = pack.add(it["id"], merged_parts(b), it["domain"], it["class"], key=it["key"], pivots=pivots,
                          dm=b.dm, fingerprint=fp, size_points=size_points(b), levels=levels, axes=rotor_axes(b),

@@ -122,11 +122,15 @@ def simplify(parts: dict, budget: int) -> dict:
     return out
 
 
-def pick_levels(tris_per_level: list[int]) -> list[int]:
+def pick_levels(tris_per_level: list[int], main: list[int] | None = None) -> list[int]:
     """The game's levels used as full, coarse and far, as their indices: the finest (0); the first with fewer
     triangles; after it the coarsest with FAR_MIN to FAR_MAX triangles, else the lightest one over FAR_MAX (the far
-    level is then simplified from it, `game_lods`). Fewer than three when the game has no such levels (the rest is then
-    simplified from the last)."""
+    level is then simplified from it, `game_lods`). Fewer than three when the game has no such levels (the rest is
+    then simplified from the last).
+
+    `main`: the vehicle's own model's triangles per level. A far level must be one of its real levels with at least
+    FAR_MIN triangles: past them the body is a token shape (a few dozen triangles) and the count is mostly attachments
+    held at their last level."""
     if not tris_per_level:
         return []
     t = tris_per_level
@@ -134,7 +138,11 @@ def pick_levels(tris_per_level: list[int]) -> list[int]:
     rest = [i for i in range(1, len(t)) if t[i] < t[0]]
     if rest:
         chain.append(rest[0])
-        after = rest[1:]
+
+        def real(i: int) -> bool:
+            return main is None or (i < len(main) and main[i] >= FAR_MIN)
+
+        after = [i for i in rest[1:] if real(i)]
         fits = [i for i in after if FAR_MIN <= t[i] <= FAR_MAX]
         over = [i for i in after if t[i] > FAR_MAX]
         if fits:

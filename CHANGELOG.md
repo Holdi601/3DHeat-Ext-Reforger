@@ -3,9 +3,10 @@
 ## 0.8.1
 
 - `models`: a light far level. The far level is now the coarsest of the game's levels with 600 to 8,000 triangles
-  over the whole vehicle (it was the game's third level, 7,600 to 62,000); where the game has none, the lightest
-  level over it is simplified part by part to about 8,000 (never under 600), every part and joint kept. The full and
-  coarse levels stay the game's own, whole.
+  over the whole vehicle (it was the game's third level, 7,600 to 62,000), on a level where the vehicle's own model
+  still has at least 600 (past that the body is a token shape and the count is mostly attachments at their last
+  level); where the game has none, the lightest level over it is simplified part by part to about 8,000 (never under
+  600), every part and joint kept. The full and coarse levels stay the game's own, whole.
 
 ## 0.8.0
 

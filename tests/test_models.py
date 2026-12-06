@@ -306,6 +306,11 @@ def test_pick_levels_full_coarse_and_a_light_far_level():
     assert pick_levels([5000, 5000, 1200]) == [0, 2]
     assert pick_levels([5000]) == [0]
     assert pick_levels([]) == []
+    # With the body's own counts: a level where the body is a token shape (or past its last level) is no far level.
+    t = [261000, 106000, 37000, 11000, 2500, 2400]
+    assert pick_levels(t) == [0, 1, 5]
+    assert pick_levels(t, [118000, 40000, 11000, 900, 60]) == [0, 1, 3]  # 11,000: simplified to about 8,000
+    assert pick_levels([66900, 24600, 7600, 1000], [40700, 15200, 5700, 570]) == [0, 1, 2]
 
 
 def _grid(n: int, x0: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
