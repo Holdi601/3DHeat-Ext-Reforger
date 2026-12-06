@@ -17,15 +17,17 @@ def _form(chunks: list[tuple[bytes, bytes]]) -> bytes:
     return b"FORM" + struct.pack(">I", len(body)) + body
 
 
-def make_xob(nodes, faces, positions, node_of_vertex=None, box=None) -> bytes:
-    """A one-level model: `nodes` [(name, parent, (x, y, z))], one submesh (skinned when `node_of_vertex`)."""
+def make_xob(nodes, faces, positions, node_of_vertex=None, box=None, more=()) -> bytes:
+    """A model: `nodes` [(name, parent, (x, y, z))], one submesh (skinned when `node_of_vertex`) at its finest level
+    and one plain submesh at each further level `more` [(faces, positions)]."""
     strings = ["paint", "{0000000000000001}paint.emat"] + [n for n, _p, _t in nodes]
     if box:
         strings += [box[0], "FireGeo", "armor_5mm.gamemat"]
     pool = b"".join(s.encode() + b"\0" for s in strings)
+    levels = [(faces, positions, node_of_vertex)] + [(f, q, None) for f, q in more]
     head = bytearray(struct.pack("<I6f", 0, -10, -10, -10, 10, 10, 10))
     head += bytes(44 - len(head))
-    head += struct.pack("<HHIII", 1, len(nodes), 1, 0, len(pool)) + pool
+    head += struct.pack("<HHIII", 1, len(nodes), len(levels), 0, len(pool)) + pool
     head += struct.pack("<HH", 0, 1)
     children = {i: [k for k, (_n, p, _t) in enumerate(nodes) if p == i] for i in range(len(nodes))}
     for i, (_name, parent, t) in enumerate(nodes):
@@ -33,42 +35,47 @@ def make_xob(nodes, faces, positions, node_of_vertex=None, box=None) -> bytes:
         nxt = sibs[sibs.index(i) + 1] if sibs.index(i) + 1 < len(sibs) else -1
         first = children[i][0] if children[i] else -1
         head += struct.pack("<I3f4fhh", 2 + i, *t, 0, 0, 0, 1, nxt, first)
-    faces = np.asarray(faces, np.uint16)
-    pos = np.asarray(positions, np.float32)
-    n, a = len(pos), len(faces)
-    skinned = node_of_vertex is not None
-    bones = sorted(set(node_of_vertex)) if skinned else []
-    fmt = bytes([0, 0, 0, 0x1F if skinned else 0x0F])
-    lo, hi = pos.min(0), pos.max(0)
-    data = faces.tobytes() * 2
-    if skinned:
-        data += np.concatenate([pos, np.arange(n, dtype=np.uint32).view(np.float32)[:, None]], 1).astype(np.float32).tobytes()
-    else:
-        data += pos.tobytes()
-    per_vertex = 24 if skinned else 20
-    data += bytes((per_vertex - (16 if skinned else 12)) * n + 12 * n)
-    if skinned:
-        for k in range(n):
-            data += bytes([bones.index(node_of_vertex[k]), 0, 0, 0]) + struct.pack("<3f", 1, 0, 0)
-    packed = lz4.block.compress(data, store_size=False)
-    assert len(data) <= 1 << 16
-    lods_offset = 12 + 8 + 0  # filled below once the head's size is known
-    lod = bytearray(b"LZO4" + struct.pack("<IIfI", 1, 0, 0.5, 0))
-    sub = fmt + struct.pack("<6f", *lo, *hi) + bytes(16)
-    sub += struct.pack("<HHHHHhHBBBBH", a, n, n, n if skinned else 0, 0, -1, 0, 1, len(bones), 0, 0, 0)
-    sub += bytes(20) + bytes(bones)
-    head_size = len(head) + len(lod) + 12 + len(sub)
+    blocks = []  # per level: (lod record without its data place, submesh record, packed data, unpacked size)
+    for faces, positions, nov in levels:
+        faces = np.asarray(faces, np.uint16)
+        pos = np.asarray(positions, np.float32)
+        n, a = len(pos), len(faces)
+        skinned = nov is not None
+        bones = sorted(set(nov)) if skinned else []
+        fmt = bytes([0, 0, 0, 0x1F if skinned else 0x0F])
+        lo, hi = pos.min(0), pos.max(0)
+        data = faces.tobytes() * 2
+        if skinned:
+            data += np.concatenate([pos, np.arange(n, dtype=np.uint32).view(np.float32)[:, None]], 1).astype(np.float32).tobytes()
+        else:
+            data += pos.tobytes()
+        per_vertex = 24 if skinned else 20
+        data += bytes((per_vertex - (16 if skinned else 12)) * n + 12 * n)
+        if skinned:
+            for k in range(n):
+                data += bytes([bones.index(nov[k]), 0, 0, 0]) + struct.pack("<3f", 1, 0, 0)
+        packed = lz4.block.compress(data, store_size=False)
+        assert len(data) <= 1 << 16
+        lod = b"LZO4" + struct.pack("<IIfI", 1, 0, 0.5, 0)
+        sub = fmt + struct.pack("<6f", *lo, *hi) + bytes(16)
+        sub += struct.pack("<HHHHHhHBBBBH", a, n, n, n if skinned else 0, 0, -1, 0, 1, len(bones), 0, 0, 0)
+        sub += bytes(20) + bytes(bones)
+        blocks.append((lod, sub, packed, len(data)))
+    head_size = len(head) + sum(len(lod) + 12 + len(sub) for lod, sub, _p, _n in blocks)
     coll = b""
     if box:
         coll = struct.pack("<BBH9f3fIHHI3f", 3, 0, len(strings) - 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, *box[1], 0,
                            len(strings) - 3, len(strings) - 1, 0, *box[2])
-    lods_offset = 12 + 8 + head_size + (8 + len(coll) if coll else 0) + 8
-    lod += struct.pack("<III", lods_offset, len(packed) + 4, len(data))
-    head += lod + sub
+    at = 12 + 8 + head_size + (8 + len(coll) if coll else 0) + 8
+    body = b""
+    for lod, sub, packed, size in blocks:
+        head += lod + struct.pack("<III", at, len(packed) + 4, size) + sub
+        body += struct.pack("<I", len(packed) | 0x80000000) + packed
+        at += len(packed) + 4
     chunks = [(b"HEAD", bytes(head))]
     if coll:
         chunks.append((b"COLL", coll))
-    chunks.append((b"LODS", struct.pack("<I", len(packed) | 0x80000000) + packed))
+    chunks.append((b"LODS", body))
     return _form(chunks)
 
 
@@ -280,3 +287,154 @@ def test_pack_writes_the_aerial_and_sizes_without_it(tmp_path):
     names = [n["name"] for n in gltf["nodes"]]
     assert names.count("aerial") == 3 and "extras" not in gltf["nodes"][names.index("aerial")]
     assert gltf["nodes"][0]["extras"]["height"] == 1.0
+
+
+# --- the game's own levels of detail ------------------------------------------------------------------------------
+
+
+def test_pick_levels_full_coarse_and_the_first_far_level_with_enough_triangles():
+    from heat3d_ext_reforger.modelpack import FAR_MIN, pick_levels
+
+    assert FAR_MIN == 600
+    assert pick_levels([90000, 30000, 8000, 900, 40]) == [0, 1, 2]
+    # A far level under FAR_MIN is passed over for a later one that has enough.
+    assert pick_levels([90000, 30000, 500, 700, 40]) == [0, 1, 3]
+    # None after the coarse one has enough: the next one all the same.
+    assert pick_levels([90000, 30000, 500, 200]) == [0, 1, 2]
+    # Levels that are not coarser than the finest are no coarse level; one level only: the rest is simplified.
+    assert pick_levels([5000, 5000, 1200]) == [0, 2]
+    assert pick_levels([5000]) == [0]
+    assert pick_levels([]) == []
+
+
+def _grid(n: int, x0: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """A flat n x n grid of vertices: 2 (n-1)^2 triangles."""
+    i, j = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+    v = np.stack([i.ravel() * 0.01 + x0, np.zeros(n * n), j.ravel() * 0.01], 1)
+    k = (i[:-1, :-1] * n + j[:-1, :-1]).ravel()
+    f = np.concatenate([np.stack([k, k + 1, k + n], 1), np.stack([k + 1, k + n + 1, k + n], 1)])
+    return v, f
+
+
+def test_split_parts_keeps_every_triangle_under_the_vertex_cap():
+    from heat3d_ext_reforger.modelpack import VERT_CAP, split_parts
+
+    v, f = _grid(300)  # 90,000 vertices, 178,802 triangles
+    small = _grid(3, x0=5.0)
+    parts, chunk_of = split_parts({"hull": (v, f), "hull.2": small, "turret": (v, f)})
+    hulls = [k for k in parts if k.startswith("hull")]
+    assert np.array_equal(parts["hull.2"][0], small[0])  # a number taken stays the part's
+    assert sorted(chunk_of) == sorted(k for k in parts if k not in ("hull", "hull.2", "turret"))
+    assert {chunk_of[k] for k in chunk_of} == {"hull", "turret"}
+    for k, (cv, cf) in parts.items():
+        assert len(cv) <= VERT_CAP and cf.max() < len(cv)
+    # Nothing lost or changed: the triangles' corners are the same, in the same order.
+    for name in ("hull", "turret"):
+        mine = [name] + [k for k, o in chunk_of.items() if o == name]
+        got = np.concatenate([parts[k][0][parts[k][1]] for k in mine])
+        assert np.array_equal(got, v[f])
+    assert len(hulls) >= 3
+
+
+def test_pack_writes_the_game_levels_whole_and_split_chunks_keep_their_joint(tmp_path):
+    import json
+
+    from heat3d_ext_reforger.modelpack import Pack
+
+    pack = Pack(tmp_path, "test-game", "1", "test")
+    big = _grid(300)
+    coarse = _grid(100)
+    far = _grid(30)
+    turret = _grid(260, x0=10.0)  # 67,600 vertices: over the cap, split in two that both turn
+    rotor = (np.array([[-5, 3, 0], [5, 3, 0.1], [0, 3, 5], [0, 3.1, -5]], float), np.array(TET))
+    e = pack.add("tank", {"hull": big, "turret": turret, "rotor": rotor}, "ground", "tank",
+                 pivots={"turret": [10.5, 0, 1], "rotor": [0, 3, 0]}, axes={"rotor": [0, 1, 0]},
+                 levels=[{"hull": coarse, "turret": _grid(50, 10.0)}, {"hull": far, "turret": _grid(10, 10.0)}],
+                 sources=[0, 1, 3])
+    full = 2 * 299 * 299 + 2 * 259 * 259 + 4
+    assert e["tris"] == [full, 2 * 99 * 99 + 2 * 49 * 49, 2 * 29 * 29 + 2 * 9 * 9]
+    assert e["levels"] == [0, 1, 3] and e["simplified"] == []
+    data = (tmp_path / e["file"]).read_bytes()
+    size = int.from_bytes(data[12:16], "little")
+    gltf = json.loads(data[20:20 + size])
+    nodes = gltf["nodes"]
+    lod0 = next(n for n in nodes if n["name"] == "lod0")
+    kids = {nodes[i]["name"]: nodes[i] for i in lod0["children"]}
+    assert {"hull", "hull.2", "turret", "turret.2", "rotor"} <= set(kids)
+    assert kids["turret.2"]["extras"] == {"joint": "yaw", "pivot": [10.5, 0, 1]}
+    assert kids["rotor"]["extras"] == {"joint": "spin", "pivot": [0, 3, 0], "axis": [0, 1, 0]}
+    counts = [gltf["accessors"][gltf["meshes"][n["mesh"]]["primitives"][0]["attributes"]["POSITION"]]["count"]
+              for n in kids.values()]
+    assert max(counts) <= 65000
+    assert sum(gltf["accessors"][gltf["meshes"][n["mesh"]]["primitives"][0]["indices"]]["count"]
+               for n in kids.values()) == 3 * full
+
+
+def test_pack_simplifies_only_the_levels_the_game_lacks(tmp_path):
+    from heat3d_ext_reforger.modelpack import Pack
+
+    pack = Pack(tmp_path, "test-game", "1", "test")
+    e = pack.add("box", {"hull": _grid(60)}, "ground", "car")
+    assert e["tris"][0] == 2 * 59 * 59 and e["simplified"] == [1, 2]
+    assert e["tris"][2] < e["tris"][1] < e["tris"][0]
+
+
+def test_vehicle_at_each_level_of_its_models_and_every_visible_slot():
+    """The body has three levels, the wheel one: level 1 is the body's second level with the wheel's only one. Glass,
+    seats, a commander's cupola, a decal, a steering wheel and an antenna are drawn; the supply cargo and the crew
+    are not."""
+    body = make_xob([("Scene_Root", -1, (0, 0, 0)), ("v_socket", 0, (0, 2, 1)), ("v_wheel", 0, (1, 0.5, 0)),
+                     ("v_cupola", 0, (0, 2, -1))],
+                    _tets(BODY, [[p[0], p[1] + 0.1, p[2]] for p in BODY])[0],
+                    _tets(BODY, [[p[0], p[1] + 0.1, p[2]] for p in BODY])[1],
+                    more=[(TET, BODY), (TET[:2], BODY)])
+    part = make_xob([("Scene_Root", -1, (0, 0, 0))], TET, CUBE)
+    slots = "".join(
+        f"""    EntitySlotInfo S{k} {{
+     PivotID "{pivot}"
+     Prefab "{{00000000000000{10 + k:02d}}}{prefab}"
+    }}
+""" for k, (pivot, prefab) in enumerate([
+            ("v_wheel", "Prefabs/VehParts/Wheels/Wheel.et"), ("v_socket", "Prefabs/Dst/Glass.et"),
+            ("v_socket", "Prefabs/VehParts/Seats/Seats.et"), ("v_cupola", "Prefabs/VehParts/Turret/Turret_commander.et"),
+            ("v_socket", "Prefabs/VehParts/CoatOfArms_decal.et"), ("v_socket", "Prefabs/Props/SupplyCrate_Vehicle.et"),
+            ("v_socket", "Prefabs/Characters/Character.et"), ("v_socket", "Prefabs/VehParts/Antenna_rear.et"),
+            ("v_socket", "Prefabs/Generic/SteeringWheelRally_01.et")]))
+    car = f"""Vehicle {{
+ components {{
+  MeshObject "{{01}}" {{
+   Object "{{0000000000000009}}Assets/Car.xob"
+  }}
+  SlotManagerComponent "{{02}}" {{
+   Slots {{
+{slots}   }}
+  }}
+ }}
+}}
+"""
+    one = """X {
+ components {
+  MeshObject "{01}" {
+   Object "{0000000000000008}Assets/Part.xob"
+  }
+ }
+}
+"""
+    files = {"Prefabs/Car.et": car.encode(), "Assets/Car.xob": body, "Assets/Part.xob": part}
+    for prefab in ("Prefabs/VehParts/Wheels/Wheel.et", "Prefabs/Dst/Glass.et", "Prefabs/VehParts/Seats/Seats.et",
+                   "Prefabs/VehParts/Turret/Turret_commander.et", "Prefabs/VehParts/CoatOfArms_decal.et",
+                   "Prefabs/Props/SupplyCrate_Vehicle.et", "Prefabs/Characters/Character.et",
+                   "Prefabs/VehParts/Antenna_rear.et", "Prefabs/Generic/SteeringWheelRally_01.et"):
+        files[prefab] = one.encode()
+    builder = Builder(FS(files))
+    b0 = builder.build("Prefabs/Car.et")
+    parts = merged_parts(b0)
+    # Body, glass, seats, cupola, decal and steering wheel; the antenna slot is an aerial.
+    assert len(parts["gear"][1]) == 4 and len(parts["hull"][1]) == 8 + 5 * 4 and len(parts["aerial"][1]) == 4
+    assert "turret" not in parts and "turret" not in b0.pivots  # a commander's cupola rides on the hull
+    assert builder.level_count(b0) == 3
+    assert [builder.level_triangles_of(b0, k) for k in range(3)] == [8 + 28, 4 + 28, 2 + 28]
+    b1 = merged_parts(builder.build("Prefabs/Car.et", 1))
+    assert len(b1["hull"][1]) == 4 + 20 and len(b1["gear"][1]) == 4
+    b9 = merged_parts(builder.build("Prefabs/Car.et", 9))  # past its last level: each model at its last
+    assert len(b9["hull"][1]) == 2 + 20

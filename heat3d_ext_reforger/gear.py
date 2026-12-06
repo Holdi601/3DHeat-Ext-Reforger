@@ -185,9 +185,9 @@ def cmd_models(args) -> int:
 
     from . import __version__
     from .enfusion import find_install
-    from .modelpack import Pack
+    from .modelpack import Pack, pick_levels
     from .prefab import Chain
-    from .vehicles import Builder, geometry_key, merged_parts, size_points
+    from .vehicles import Builder, geometry_key, merged_parts, rotor_axes, size_points
 
     install = find_install(args.game)
     if install is None:
@@ -224,8 +224,13 @@ def cmd_models(args) -> int:
                 same += 1
                 continue
             pivots = {k: [round(float(x), 4) for x in v] for k, v in b.pivots.items() if not k.startswith("_")}
+            # The game's own levels: full = every model's finest whole, coarse = their next, far = the first after
+            # that with enough triangles (`pick_levels`, on the models' own counts).
+            chosen = pick_levels([builder.level_triangles_of(b, k) for k in range(builder.level_count(b))])
+            levels = [merged_parts(builder.build(it["prefab"], k)) for k in chosen[1:]]
             e = pack.add(it["id"], merged_parts(b), it["domain"], it["class"], key=it["key"], pivots=pivots,
-                         dm=b.dm, fingerprint=fp, size_points=size_points(b),
+                         dm=b.dm, fingerprint=fp, size_points=size_points(b), levels=levels, axes=rotor_axes(b),
+                         sources=chosen,
                          extra={"name": it["name"], "nation": it.get("nation", ""), "prefab": it["prefab"]})
             shared[key] = it["id"]
             done += 1

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.0
+
+- `models`: each vehicle as the game draws it. The full level is every model's finest level of detail whole (it was
+  simplified to about 14,000 triangles), the coarse one their next level, the far one the first level after that
+  with at least 600 triangles; a level is simplified only where the game's models have none. A part over 65,000
+  vertices is split in chunks (`hull.2`, `hull.3` ...; a turret's or gun's chunks keep its joint), as the viewer packs
+  a part's positions in 16 bits. The index records the levels used (`levels`) and any simplified one (`simplified`).
+- `models`: nothing visible left out any more - interiors, decals, glass, seats, cockpit panels, commanders'
+  cupolas, antennas, pedals and steering wheels are drawn, a door gun's or pintle mount's weapon too. Left out are
+  only the water-culling helper surfaces, crew, items, magazines and ammunition, the supply cargo (the game shows it
+  only while the vehicle carries supplies) and the shadow, sound, light and virtual-arsenal helpers. A commander's
+  cupola no longer stands in for the turret, a steering wheel is no running gear.
+- `models`: a helicopter's main rotor (`rotor`) and tail rotor (`rotor.2`) spin about their shafts (extras `axis`,
+  pivot at the hub).
+
 ## 0.7.0
 
 - The window and command line from the shared 3DHeat app: content beside maps (state per catalogue, model pack and

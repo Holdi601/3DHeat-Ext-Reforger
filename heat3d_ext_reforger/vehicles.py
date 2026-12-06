@@ -3,14 +3,18 @@ Arma Reforger's vehicles as a local model pack (`models` command): each vehicle 
 its own models, in the parts the 3DHeat viewer moves.
 
 A vehicle is its prefab's model (`MeshObject`) plus what its slots hold: wheels, the turret, rotors, doors, roofs,
-cargo boxes and glass, each hung on its node (`PivotID`) with the slot's offset and angles; a turret's weapons
-hang on its gun node. Cockpit panels, seats, lights, characters and items are left out, and so are the interior
-and proxy surfaces of each model (materials named `interior`, `decal`, `m_PRT_`, `WaterErase`...).
+glass, seats, cockpit panels, cupolas, antennas and decals, each hung on its node (`PivotID`) with the slot's offset
+and angles; a turret's weapons hang on its gun node, a mount's on the mount. Every model is read whole at one of its
+own levels of detail (`build(prefab, level)`, a model with fewer levels at its last), interior and decals included:
+only the water-culling helper surfaces (`WaterErase`) are left out. Slots left out (SKIP_SLOT): characters, items,
+magazines and ammunition, the supply cargo (shown only while the vehicle carries supplies), shadow, sound, light
+and virtual-arsenal helpers.
 
 Parts: what follows a wheel or track node or sits in a wheel slot is `gear` (steering wheels, spare tyres, dials and
 the wheels of sights are not running gear); the turret slot's model (or, without one, what follows the model's own
 turret node) is `turret`, pivoting on its turret node; what follows a gun or barrel node under it, and the weapons,
-are `gun`, pivoting on the gun node; a helicopter's main rotor is `rotor`. The rest is the `hull`.
+are `gun`, pivoting on the gun node; a helicopter's main rotor is `rotor` and its tail rotor `rotor.2`, each
+spinning about its shaft (`rotor_axes`). The rest is the `hull`.
 
 Aerials: radio antennas, whips and masts would make a vehicle look far taller than it is, so they are told apart -
 by name (a node or material called antenna, aerial or whip) or by shape (a thin, long, mostly upright piece, with the
@@ -38,12 +42,13 @@ from .enfusion import EnfusionError
 from .prefab import Chain, Slot
 from .xob import Xob, colliders
 
-#: Surfaces that are not the vehicle's outside.
-SKIP_MATERIAL = re.compile(r"interior|_int(_|$)|decal|m_PRT_|WaterErase|MLOD|shadow|proxy|_LOD", re.I)
-#: Slot prefabs that are not part of the outside shape.
-SKIP_SLOT = re.compile(r"/Lights/|/Dst/|Character|/Items/|Magazine|Emissive|Probe|Supply|shadow|Sound|VirtualSlot|"
-                       r"/Ammo/|Grenade|Launcher|Cockpit|Pedals|Shifter|SteeringWheel|/Seats/|seats|TieDown|antenna|"
-                       r"periscope|Coordinator|commander|CoatOfArms|decal", re.I)
+#: Helper surfaces the game never draws as the vehicle (the volume that keeps water out of a hull).
+SKIP_MATERIAL = re.compile(r"WaterErase", re.I)
+#: Slot prefabs that are not the vehicle as it stands: crew, items, magazines and ammunition, the supply cargo (the
+#: game hides it while the vehicle carries no supplies, as it starts), and helpers (shadow, sound, light, probes,
+#: virtual-arsenal slots, a periscope's stand-in weapon).
+SKIP_SLOT = re.compile(r"/Lights/|Character|/Items/|Magazine|AmmoStorage|/Ammo/|Grenade|Emissive|Probe|Supply|"
+                       r"shadow|Sound|VirtualSlot|DummyWeapon", re.I)
 GEAR_NODE = re.compile(r"wheel|tire|tyre|track|sprocket|idler|roadwheel", re.I)
 #: Wheels that are not running gear: steering and control wheels, dials, spare tyres.
 NOT_GEAR_NODE = re.compile(r"steer|dashboard|elevation|intensity|reticle|pressure|spare|hand_?wheel", re.I)
@@ -60,16 +65,18 @@ AERIAL_NEAR = 0.06
 TURRET_NODE = re.compile(r"^v_turret(_0?1)?$|^v_turret_?base$|^turret$", re.I)
 GUN_NODE = re.compile(r"^v_gun(_0?1)?$|^v_cannon|^v_barrel|^gun$|^v_weapon(_0?1)?$", re.I)
 TAIL_NODE = re.compile(r"tail", re.I)
+#: Turret slots that are not the vehicle's turret: a commander's cupola or periscope.
+CUPOLA = re.compile(r"commander|cupola|periscope", re.I)
 ROTOR_NODE = re.compile(r"^v_rotor$|^v_rotor_main|^v_main_?rotor|^v_mainrotor", re.I)
+TAIL_ROTOR_NODE = re.compile(r"^v_tail_?rotor$|^v_rotor_tail$", re.I)
 #: Hit zone classes by the game's class name.
 ZONE_GROUP = (("Engine", "engine"), ("Fuel", "fuel"), ("Gearbox", "transmission"), ("Battery", "electrics"),
               ("Wheel", "wheel"), ("Rotor", "rotor"), ("Turret", "turret"), ("Ammo", "ammo"), ("Barrel", "gun"),
               ("Gun", "gun"), ("Crew", "crew"), ("Flammable", "hull"), ("Hull", "hull"))
-#: The most triangles a model is read with: the most detailed level of detail within it (the pack simplifies
-#: further). Attached models (turrets, weapons, wheels) get less than the vehicle's own.
-MAIN_TRIANGLES = 90_000
-PART_TRIANGLES = 20_000
-GUN_TRIANGLES = 6_000
+#: Slots that hold no running gear though their name has a wheel: steering and hand wheels, spare tyres.
+NOT_GEAR_SLOT = re.compile(r"steer|hand_?wheel|spare", re.I)
+#: Models' meshes kept in memory between vehicles (variants share most of their models), in bytes.
+MESH_CACHE_BYTES = 600_000_000
 
 
 def angles(a) -> np.ndarray:
@@ -127,9 +134,12 @@ class Builder:
     """Builds vehicles from an install's file system, keeping models it has read."""
 
     def __init__(self, fs) -> None:
+        from collections import OrderedDict
+
         self.fs = fs
         self._xob: dict[str, Xob | None] = {}
-        self._mesh: dict[str, list] = {}
+        self._mesh: OrderedDict = OrderedDict()
+        self._mesh_bytes = 0
 
     def xob(self, path: str) -> Xob | None:
         key = path.lower()
@@ -140,24 +150,46 @@ class Builder:
                 self._xob[key] = None
         return self._xob[key]
 
-    def meshes(self, path: str, most: int = MAIN_TRIANGLES) -> list:
-        key = (path.lower(), most)
-        if key not in self._mesh:
-            x = self.xob(path)
+    def levels(self, path: str) -> int:
+        x = self.xob(path)
+        return len(x.lods) if x is not None else 0
+
+    def level_triangles(self, path: str, level: int) -> int:
+        """A model's triangles at a level (its last when it has fewer), from its header, helpers left out."""
+        x = self.xob(path)
+        if x is None or not x.lods:
+            return 0
+        lod = x.lods[min(level, len(x.lods) - 1)]
+        mats = x.materials
+        return sum(s.triangles for s in lod.submeshes
+                   if not (s.material < len(mats) and SKIP_MATERIAL.search(mats[s.material][0])))
+
+    def meshes(self, path: str, level: int = 0) -> list:
+        """A model's meshes at one of its levels of detail (its last when it has fewer), whole but for SKIP_MATERIAL."""
+        x = self.xob(path)
+        if x is None or not x.lods:
+            return []
+        level = min(level, len(x.lods) - 1)
+        key = (path.lower(), level)
+        if key in self._mesh:
+            self._mesh.move_to_end(key)
+            return self._mesh[key]
+        try:
+            out = [m for m in x.mesh(level) if not SKIP_MATERIAL.search(m.material)]
+        except EnfusionError:
             out = []
-            if x is not None and x.lods:
-                sizes = [sum(s.triangles for s in lod.submeshes) for lod in x.lods]
-                level = next((i for i, n in enumerate(sizes) if n <= most), len(sizes) - 1)
-                try:
-                    out = [m for m in x.mesh(level) if not SKIP_MATERIAL.search(m.material)]
-                except EnfusionError:
-                    out = []
-            self._mesh[key] = out
-        return self._mesh[key]
+        size = sum(m.positions.nbytes + m.faces.nbytes + m.node.nbytes for m in out)
+        self._mesh[key] = out
+        self._mesh_bytes += size
+        while self._mesh_bytes > MESH_CACHE_BYTES and len(self._mesh) > 1:
+            _k, old = self._mesh.popitem(last=False)
+            self._mesh_bytes -= sum(m.positions.nbytes + m.faces.nbytes + m.node.nbytes for m in old)
+        return out
 
     # --- one vehicle -------------------------------------------------------------------------------------------
 
-    def build(self, prefab: str) -> Built:
+    def build(self, prefab: str, level: int = 0) -> Built:
+        """The vehicle with every model at its own level of detail `level` (hit regions only at level 0)."""
         out = Built()
         chain = Chain(self.fs, prefab)
         model = chain.model()
@@ -168,14 +200,26 @@ class Builder:
             raise EnfusionError(f"{model}: not readable")
         out.models.append(model)
         slots = [s for s in chain.slots() if not SKIP_SLOT.search(s.prefab)]
-        turret_slot = next((s for s in slots if re.search(r"turret", _leaf(s.prefab), re.I)), None)
+        # The turret: a turret slot that is no commander's cupola or periscope (those ride on the hull).
+        turrets = [s for s in slots if re.search(r"turret", _leaf(s.prefab), re.I)]
+        turret_slot = next((s for s in turrets if not CUPOLA.search(_leaf(s.prefab))), None)
         own_turret = turret_slot is None
-        self._model(out, model, np.eye(4), "hull", own_turret=own_turret, main=True)
+        self._model(out, model, np.eye(4), "hull", own_turret=own_turret, main=True, level=level)
         for s in slots:
-            self._slot(out, x, np.eye(4), s, "turret" if s is turret_slot else _role(s.prefab, "hull"))
-        self._zones(out, chain, model, np.eye(4))
+            self._slot(out, x, np.eye(4), s, "turret" if s is turret_slot else _role(s.prefab, "hull"), level=level)
+        if level == 0:
+            self._zones(out, chain, model, np.eye(4))
+        for w in chain.weapons():
+            self._slot(out, x, np.eye(4), w, "hull", level=level)
         shape_aerials(out)
         return out
+
+    def level_triangles_of(self, b: Built, level: int) -> int:
+        """The triangles of a built vehicle's models at another level, from their headers."""
+        return sum(self.level_triangles(m, level) for m in b.models)
+
+    def level_count(self, b: Built) -> int:
+        return max((self.levels(m) for m in b.models), default=0)
 
     def _pivot(self, x: Xob, at: np.ndarray, s: Slot) -> np.ndarray:
         i = x.node_index(s.pivot) if s.pivot else -1
@@ -185,8 +229,8 @@ class Builder:
         local[:3, 3] = s.offset
         return m @ local
 
-    def _slot(self, out: Built, x: Xob, at: np.ndarray, s: Slot, role: str, depth: int = 0) -> None:
-        if depth > 3:
+    def _slot(self, out: Built, x: Xob, at: np.ndarray, s: Slot, role: str, depth: int = 0, level: int = 0) -> None:
+        if depth > 3 or SKIP_SLOT.search(s.prefab):
             return
         chain = Chain(self.fs, s.prefab)
         model = chain.model()
@@ -194,21 +238,22 @@ class Builder:
             return
         m = self._pivot(x, at, s)
         out.models.append(model)
-        self._model(out, model, m, role, own_turret=(role == "turret"))
+        self._model(out, model, m, role, own_turret=(role == "turret"), level=level)
         child = self.xob(model)
         for sub in chain.slots():
-            if SKIP_SLOT.search(sub.prefab):
-                continue
-            self._slot(out, child, m, sub, _role(sub.prefab, role if role != "rotor" else "hull"), depth + 1)
-        if role == "turret":
-            gun = out.pivots.get("_gun_node", "")
-            for w in chain.weapons():
-                if not w.pivot:
-                    w.pivot = gun
-                self._slot(out, child, m, w, "gun", depth + 1)
+            inner = role if not role.startswith("rotor") else "hull"
+            self._slot(out, child, m, sub, _role(sub.prefab, inner), depth + 1, level)
+        # A turret's weapons hang on its gun node (and pitch with it); a mount's (a door gun's) on the mount.
+        gun = out.pivots.get("_gun_node", "") if role == "turret" else ""
+        for w in chain.weapons():
+            if not w.pivot and gun:
+                w.pivot = gun
+            self._slot(out, child, m, w, "gun" if role == "turret" else role, depth + 1, level)
+        if role == "turret" and level == 0:
             self._zones(out, chain, model, m)
 
-    def _model(self, out: Built, model: str, m: np.ndarray, role: str, own_turret: bool, main: bool = False) -> None:
+    def _model(self, out: Built, model: str, m: np.ndarray, role: str, own_turret: bool, main: bool = False,
+               level: int = 0) -> None:
         x = self.xob(model)
         if x is None:
             return
@@ -234,14 +279,17 @@ class Builder:
                 out.pivots["gun"] = frame(place(m, x.nodes[gun].world[:3, 3]))
                 out.pivots["_gun_node"] = names[gun]
             if main:
-                rotor = next((i for i, n in enumerate(names) if ROTOR_NODE.search(n)), -1)
-                if rotor >= 0 and "rotor" not in out.pivots:
-                    out.pivots["rotor"] = frame(place(m, x.nodes[rotor].world[:3, 3]))
-        elif role == "rotor" and "rotor" not in out.pivots:
-            out.pivots["rotor"] = frame(m[:3, 3])
+                for part, rx in (("rotor", ROTOR_NODE), ("rotor.2", TAIL_ROTOR_NODE)):
+                    at = next((i for i, n in enumerate(names) if rx.search(n)), -1)
+                    if at >= 0 and part not in out.pivots:
+                        out.pivots[part] = frame(place(m, x.nodes[at].world[:3, 3]))
+        elif role.startswith("rotor") and role not in out.pivots:
+            # A rotor slot's model often stands where it belongs with the slot at the origin: its hub node then.
+            rx = TAIL_ROTOR_NODE if role != "rotor" else ROTOR_NODE
+            at = next((i for i, n in enumerate(names) if rx.search(n)), -1)
+            out.pivots[role] = frame(place(m, x.nodes[at].world[:3, 3]) if at >= 0 else m[:3, 3])
         aerial = np.array([self._under_match(x, i, AERIAL_NAME) for i in range(len(names))], dtype=bool)
-        most = MAIN_TRIANGLES if main else GUN_TRIANGLES if role == "gun" else PART_TRIANGLES
-        for mesh in self.meshes(model, most):
+        for mesh in self.meshes(model, level):
             p = frame(place(m, mesh.positions))
             f = mesh.faces[:, ::-1]  # the frame change mirrors: turn the triangles back outward
             node = np.minimum(mesh.node, len(cls) - 1) if len(cls) else np.zeros(len(p), np.int64)
@@ -253,7 +301,7 @@ class Builder:
                 fa = aerial[node][f[:, 0]]
             else:
                 fa = np.zeros(len(f), dtype=bool)
-            fa &= (fcls != "gear") & (fcls != "rotor")
+            fa &= (fcls != "gear") & ~np.char.startswith(fcls.astype(str), "rotor")
             for part in set(fcls.tolist()):
                 sel = fcls == part
                 out.add(part, p, f[sel & ~fa])
@@ -410,11 +458,33 @@ def _leaf(prefab: str) -> str:
 
 def _role(prefab: str, default: str) -> str:
     leaf = _leaf(prefab)
-    if re.search(r"wheel|track", leaf, re.I):
+    if re.search(r"wheel|track", leaf, re.I) and not NOT_GEAR_SLOT.search(leaf):
         return "gear"
     if re.search(r"rotor_?main|main_?rotor", leaf, re.I):
         return "rotor"
+    if re.search(r"rotor_?tail|tail_?rotor", leaf, re.I):
+        return "rotor.2"
+    if default == "hull" and AERIAL_NAME.search(leaf):
+        return "aerial"  # an antenna slot on the hull (one on a turret turns with it)
     return default
+
+
+def rotor_axes(b: Built) -> dict:
+    """Each rotor's shaft in the pack frame: the direction its triangles spread least along (a main rotor's points
+    up, a tail rotor's sideways), unit length."""
+    out = {}
+    for name, items in b.parts.items():
+        if not name.startswith("rotor") or name not in b.pivots:
+            continue
+        p = np.concatenate([v[np.unique(f)] for v, f in items if len(f)])
+        if len(p) < 3:
+            continue
+        q = p - p.mean(0)
+        axis = np.linalg.eigh(q.T @ q)[1][:, 0]
+        k = int(np.argmax(np.abs(axis)))
+        axis = axis * np.sign(axis[k])
+        out[name] = [round(float(x), 4) for x in axis]
+    return out
 
 
 def _merge(vs: list, fs: list) -> tuple[np.ndarray, np.ndarray]:
