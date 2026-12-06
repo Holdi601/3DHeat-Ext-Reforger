@@ -206,3 +206,18 @@ def test_level_budget_leaves_small_models_out(fs):
     placed = [_Placed("Assets/Body.xob", (i, 0, 0), size=1 + i) for i in range(10)]
     kept = models.plan(placed, total=12)  # four triangles each: three fit
     assert len(kept) == 3 and min(p.size for p in kept) == 8
+
+
+def test_materials_with_the_same_image_share_it(fs, tmp_path):
+    fs["twin.emat"] = b'MatPBRBasic {\n BCRMap "{0000000000000011}bcr.edds"\n Cull none\n}'
+    fs["basic2.emat"] = b'MatPBRBasic {\n BCRMap "{0000000000000011}bcr.edds"\n}'
+    mats = Materials(fs)
+    ids = [mats.id("twin.emat"), mats.id("basic2.emat")]
+    v = np.array(CUBE, float)
+    item = (v, np.array(TET), np.zeros((4, 2), np.float32), np.array([ids[0], ids[0], ids[1], ids[1]]))
+    write_unit_glb(tmp_path / "u.glb", [{"hull": item}, {"hull": item}], {}, {}, {}, mats=mats)
+    raw = (tmp_path / "u.glb").read_bytes()
+    js = json.loads(raw[20 : 20 + struct.unpack_from("<I", raw, 12)[0]])
+    assert len(js["materials"]) == 2 and len(js["images"]) == 1  # two materials (one double-sided), one image
+    texs = {m["pbrMetallicRoughness"]["baseColorTexture"]["index"] for m in js["materials"]}
+    assert texs == {0}

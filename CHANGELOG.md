@@ -8,7 +8,8 @@
   image; prefab material overrides are followed. Nets, foliage and decals are cut out (`MASK`), glass is see-through
   (`BLEND`, extras `kind: glass`), light portals and rivet/wear decals are left out. Every primitive carries its
   colour as `COLOR_0` (the image's mean), for viewers without textures. About 3 MB of images a vehicle at most (the
-  largest images halve until they fit). Unit file format 2; the root node's extras give `imageBytes`.
+  largest images halve until they fit; materials with the same image share one). Unit file format 2; the root
+  node's extras give `imageBytes`.
 - `world`: placed models drawn as themselves, in their materials and textures (images at most 512 px, one per
   material, shared across the map), one mesh per model shared by every place it stands. A map keeps its placed models
   to about 12 million triangles: each model's level of detail is chosen by size (buildings, small objects,

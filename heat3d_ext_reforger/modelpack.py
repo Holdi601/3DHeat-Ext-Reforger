@@ -386,7 +386,8 @@ class _Looks:
         self.budget = budget
         self.index: dict[int, int] = {}  # material id -> glTF material
         self.materials: list[dict] = []
-        self.images: list[tuple] = []  # (material id, alpha)
+        self.images: list[tuple] = []  # (material id, alpha), one per distinct image
+        self.same: dict[bytes, int] = {}  # an image's content hash -> its index: materials that share one image share it
 
     def material(self, mid: int):
         """(glTF material index or None, COLOR_0 bytes, textured)."""
@@ -398,8 +399,13 @@ class _Looks:
             pbr: dict = {"metallicFactor": 0.0, "roughnessFactor": 1.0}
             alpha = float(m.alpha) if m.kind == "blend" else 1.0
             if m.image is not None:
-                self.images.append((int(mid), m.kind == "mask"))
-                pbr["baseColorTexture"] = {"index": len(self.images) - 1}
+                a = m.kind == "mask"
+                h = hashlib.blake2b(m.image.tobytes(), digest_size=16)
+                h.update(repr((m.image.shape, a)).encode())
+                k = self.same.setdefault(h.digest(), len(self.images))
+                if k == len(self.images):
+                    self.images.append((int(mid), a))
+                pbr["baseColorTexture"] = {"index": k}
                 pbr["baseColorFactor"] = [1.0, 1.0, 1.0, alpha]
             else:  # the colour is the primitive's COLOR_0: glTF multiplies the two, so the factor stays white
                 pbr["baseColorFactor"] = [1.0, 1.0, 1.0, alpha]
