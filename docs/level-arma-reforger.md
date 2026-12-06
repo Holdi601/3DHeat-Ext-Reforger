@@ -11,7 +11,7 @@ engine Arma Reforger is made with; a *world* is what the game calls a map.)
 
 Exports a whole Enfusion world of the installed Arma Reforger: the terrain in
 the colours of its own supertexture tiles, the sea, and every placed model as
-a box, in the game's own metres. `worlds` and `world` also answer to the
+itself, in its own textures, in the game's own metres. `worlds` and `world` also answer to the
 names 3DHeat GameFiles gave them, `enfusion-worlds` and `enfusion-world`, with
 the same options.
 
@@ -36,7 +36,9 @@ the same options.
 3. **Variations:**
 
    ```
-   heat3d-reforger-maps world <world> --trees               # vegetation too, as boxes
+   heat3d-reforger-maps world <world> --trees               # vegetation too
+   heat3d-reforger-maps world <world> --area 2950 2650 3350 3050   # one rectangle, a small sample
+   heat3d-reforger-maps world <world> --boxes               # placed models as untextured boxes
    heat3d-reforger-maps world <world> --texture-size 0      # flat colour, small file
    heat3d-reforger-maps world <world> --ground-spacing 4 --no-structures
    ```
@@ -53,7 +55,9 @@ the same options.
 | `--ground-spacing METRES` | 2 (the terrain's own) | the terrain's vertex spacing in the file |
 | `--texture-size PIXELS` | 4096 | the ground colour image's larger side; 0 for flat colour |
 | `--no-structures` | | leave the placed models out |
-| `--trees` | off | also place trees and other vegetation, as boxes |
+| `--trees` | off | also place trees and other vegetation |
+| `--boxes` | off | the placed models as their boxes, untextured (as before 0.9.0) |
+| `--area X0 Z0 X1 Z1` | whole world | only this rectangle, in metres: ground, colour, sea and the models in it |
 
 ## Example output
 
@@ -70,15 +74,23 @@ Arma Reforger at D:\Games\Steam\steamapps\common\Arma Reforger: <n> worlds with 
 ```text
 <world> -> world.glb
   ground      <n> triangles, <w> x <h> m; <n> of <n> tile-edge vertices disagree; colour <w> x <h>
-  structure   <n> boxes from <n> entities
+  structure   <n> placed from <n> entities {objects, boxes, models, materials, images, imageBytes, triangles}
   water       <n> triangles (the sea)
   left out    <what>: <n>, ...
 ```
 
 ## The parts
 
-`ground:<world>` (the terrain), `water:<world>` (the sea, at height zero) and
-`structure:<world>` (the boxes). Coordinates are the game's own: x east, y up,
+`ground:<world>` (the terrain and its colour map), `water:<world>` (the sea, at height zero) and one
+`structure:<model>` node per placed model. A model is read once, at one of its own levels of detail (the finest
+within a triangle budget: about 6,000 for buildings, 1,200 for smaller objects, 400 for vegetation), and every
+place it stands shares that mesh (the node's matrix places, turns and scales it). Its materials are the game's:
+one base-colour image each, at most 512 px (JPEG, PNG where its alpha cuts leaves, fences or decals out), glass
+see-through, the layered paint of vehicles and props baked into one image, surfaces that take the terrain's own
+textures in the ground's mean colour; every primitive carries its colour as `COLOR_0`. A whole map keeps its placed
+models to about 12 million triangles: the budgets halve together until they fit, and on the largest maps the
+smallest models are left out after that (the `left out` line says how many and how small). A model that does not
+read is drawn as its box (`structure:<world>`). Coordinates are the game's own: x east, y up,
 z north, in metres - what an in-game recording reports. The game's frame is
 left-handed; *invert world axis* in the viewer shows it unmirrored.
 
@@ -97,8 +109,8 @@ No Workbench is needed and nothing is encrypted.
 
 Objects marked as standing at an absolute height sit within centimetres of the
 decoded terrain (with the grid transposed they would be metres off). Not drawn:
-the models' own triangles, trees by default (`--trees` adds them as boxes),
-child entities, lakes and rivers, textures with pre-DX10 headers.
+trees by default (`--trees` adds them), child entities, lakes and rivers,
+textures with pre-DX10 headers, decals that only shape the light (rivets, wear).
 
 **Terms:** the tool reads the files of your own install; the output is for your
 own use and is not to be shared ([Terms and licence](terms.md)).

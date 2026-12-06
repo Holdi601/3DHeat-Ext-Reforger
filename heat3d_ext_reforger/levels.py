@@ -22,7 +22,7 @@ from . import __version__
 PROG = "heat3d-reforger-maps"
 GAME = "arma-reforger"
 #: Bumped whenever a level written by an older version should be written again (`status` calls it outdated).
-LEVEL_FORMAT = 2  # 2: levels with layouts and a manifest entry
+LEVEL_FORMAT = 3  # 2: levels with layouts and a manifest entry; 3: placed models in their materials and textures
 #: The real names of the maps whose world folder has a working name.
 MAP_NAMES = {"eden": "Everon", "arland": "Arland", "cain": "Kolguyev"}
 
@@ -155,7 +155,8 @@ def export_one(install: Path, fs, w: dict, folder: Path, args, log=print) -> int
         spacing = 2.0 if w["size"] <= 8192 else 4.0
     try:
         report = export_world(install, w["world"], out, ground_spacing=spacing, texture=args.texture_size,
-                              structures=not args.no_structures, trees=args.trees, log=log)
+                              structures=not args.no_structures, trees=args.trees,
+                              boxes=getattr(args, "boxes", False), log=log)
     except (LookupError, EnfusionError, OSError) as exc:
         print(f"{w['id']}: not exported: {exc}", file=sys.stderr)
         return 1
@@ -173,7 +174,8 @@ def export_one(install: Path, fs, w: dict, folder: Path, args, log=print) -> int
 
     kit_record(install, fs, w["world"], files, folder)
     log(f"{w['id']} -> {out}: {report.ground_triangles:,} ground triangles at {spacing:g} m, "
-        f"{report.structures:,} structure boxes, {report.water_triangles:,} water triangles; layouts {places}")
+        f"{report.structures:,} structures {report.objects or '(boxes)'}, {report.water_triangles:,} water triangles; "
+        f"layouts {places}")
     return 0
 
 
@@ -280,6 +282,7 @@ def add_verbs(sub) -> None:
     p.add_argument("--texture-size", type=int, default=4096, metavar="PIXELS")
     p.add_argument("--no-structures", action="store_true")
     p.add_argument("--trees", action="store_true")
+    p.add_argument("--boxes", action="store_true", help="placed models as their boxes, untextured (format 2's look)")
     p.set_defaults(run=cmd_all)
     p = sub.add_parser("extract", help="maps by state or id, for the extractors manager")
     p.add_argument("maps", nargs="*", help="map ids, as status lists them")
@@ -294,6 +297,7 @@ def add_verbs(sub) -> None:
     p.add_argument("--texture-size", type=int, default=4096, metavar="PIXELS")
     p.add_argument("--no-structures", action="store_true")
     p.add_argument("--trees", action="store_true")
+    p.add_argument("--boxes", action="store_true", help="placed models as their boxes, untextured (format 2's look)")
     p.set_defaults(run=cmd_extract)
     p = sub.add_parser("track", help="record maps extracted before the extractors manager kept a record "
                                      "(writes no level)")

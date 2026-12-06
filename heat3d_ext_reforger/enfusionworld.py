@@ -35,10 +35,15 @@ level when the entity's flags (its own, or else its prefab's) have bit 51
 set, and otherwise above the ground under it: buildings, which carry no flag,
 sit a median 0.14 m above the terrain read that way.
 
-**Structures are boxes.** A model (`.xob`) keeps its bounding box in its
-`HEAD` chunk, and that box - placed, turned and scaled as the entity is - is
-what is drawn. The models' own triangles are compressed in a layout not read
-here.
+**Structures are the models themselves** (`levelobjects.py`): each placed
+model read once at one of its own levels of detail, in its materials and
+textures, and drawn wherever it stands as a mesh the placements share (the
+node's matrix: placed, turned and scaled as the entity is). A model that does
+not read - and every model with `--boxes` - is drawn as its bounding box from
+its `HEAD` chunk, as levels before format 3 were.
+
+**An area** (`--area`) cuts the level to a rectangle of the world: the ground,
+its colour map, the sea and the models standing in it.
 
 **Water** is the sea: the ground grid where it lies below zero, at zero.
 Lakes and rivers (generated from splines in the world file) are not drawn.
@@ -457,6 +462,9 @@ _BOX_FACES = np.array(
 class Placed:
     model: str
     corners: np.ndarray  # (8, 3) world
+    rot: np.ndarray | None = None  # (3, 3) for row vectors, scale included: world = model @ rot + at
+    at: np.ndarray | None = None
+    size: float = 0.0  # the model's box diagonal, metres, scaled
 
 
 def place_structures(
@@ -520,8 +528,10 @@ def place_structures(
         if not flags & _ABSOLUTE_Y:
             y += float(terrain.height_at(x, z))
         corners = np.array([[a, b, c] for a in (low[0], high[0]) for b in (low[1], high[1]) for c in (low[2], high[2])])
-        corners = corners @ rotation(entity.props.get("angles", (0.0, 0.0, 0.0))) + np.array([x, y, z])
-        out.append(Placed(model, corners))
+        rot = rotation(entity.props.get("angles", (0.0, 0.0, 0.0)))
+        at = np.array([x, y, z])
+        corners = corners @ rot + at
+        out.append(Placed(model, corners, rot * scale, at, float(np.linalg.norm(high - low))))
     return out
 
 
@@ -539,6 +549,7 @@ class WorldReport:
     structures: int = 0
     water_triangles: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
+    objects: dict = field(default_factory=dict)
     unread: dict[str, int] = field(default_factory=dict)
 
 
@@ -551,6 +562,8 @@ def export_world(
     texture: int = 4096,
     structures: bool = True,
     trees: bool = False,
+    boxes: bool = False,
+    area: tuple | None = None,
     log=print,
 ) -> WorldReport:
     from heat3d_gamefiles.glb import Part, write_glb
@@ -568,6 +581,16 @@ def export_world(
     rows, cols = h.shape
     xs = np.arange(cols) * terrain.spacing * step
     zs = np.arange(rows) * terrain.spacing * step
+    full_w, full_d = (cols - 1) * terrain.spacing * step, (rows - 1) * terrain.spacing * step
+    if area is not None:  # the rows and columns inside the rectangle
+        x0, z0, x1, z1 = area
+        ci = np.flatnonzero((xs >= x0) & (xs <= x1))
+        ri = np.flatnonzero((zs >= z0) & (zs <= z1))
+        if len(ci) < 2 or len(ri) < 2:
+            raise LookupError(f"the area {area} holds no ground")
+        h = h[ri[0] : ri[-1] + 1, ci[0] : ci[-1] + 1]
+        xs, zs = xs[ci[0] : ci[-1] + 1], zs[ri[0] : ri[-1] + 1]
+        rows, cols = h.shape
     grid = np.empty((rows, cols, 3), dtype=np.float32)
     grid[..., 0] = xs[None, :]
     grid[..., 1] = h
@@ -577,10 +600,22 @@ def export_world(
     # Wound so the face normal points up (+y) in the game's frame.
     ground_faces = np.concatenate([np.stack([a, c, b], -1).reshape(-1, 3), np.stack([b, c, d], -1).reshape(-1, 3)])
     report.ground_triangles = len(ground_faces)
-    width, depth = (cols - 1) * terrain.spacing * step, (rows - 1) * terrain.spacing * step
-    uvs = np.stack([grid[..., 0].ravel() / width, grid[..., 2].ravel() / depth], 1).astype(np.float32)
+    uvs = np.stack([grid[..., 0].ravel() / full_w, grid[..., 2].ravel() / full_d], 1).astype(np.float32)
 
-    image = colour_map(fs, terrain, texture) if texture else None
+    image = colour_map(fs, terrain, texture if area is None else 8192) if texture else None
+    if image is not None and area is not None:  # the colour map's piece under the area, at its own detail
+        ih, iw = image.shape[:2]
+        u0, u1 = xs[0] / full_w, xs[-1] / full_w
+        v0, v1 = zs[0] / full_d, zs[-1] / full_d
+        px0, px1 = int(np.floor(u0 * iw)), int(np.ceil(u1 * iw))
+        py0, py1 = int(np.floor(v0 * ih)), int(np.ceil(v1 * ih))
+        image = image[py0:py1, px0:px1]
+        uvs = np.stack([(uvs[:, 0] * iw - px0) / max(1, px1 - px0), (uvs[:, 1] * ih - py0) / max(1, py1 - py0)], 1)
+        uvs = uvs.astype(np.float32)
+        if max(image.shape[:2]) > texture:
+            from .materials import _resize
+
+            image = _resize(image, texture)
     if image is not None:
         report.texture = image.shape[1], image.shape[0]
 
@@ -594,6 +629,12 @@ def export_world(
     # stands above the water the ground hides it, as in the game, so the
     # coarse edge never shows - and a flat sea needs no more triangles.
     sea_positions, water_faces = _sea(terrain.heights, terrain.spacing * step * 8, terrain.spacing)
+    if area is not None and len(water_faces):  # the sea cells inside the area
+        c = sea_positions[water_faces].mean(1)
+        keep = (c[:, 0] >= xs[0]) & (c[:, 0] <= xs[-1]) & (c[:, 2] >= zs[0]) & (c[:, 2] <= zs[-1])
+        used, inv = np.unique(water_faces[keep], return_inverse=True)
+        sea_positions, water_faces = sea_positions[used], inv.reshape(-1, 3)
+    sea = (sea_positions, water_faces) if len(water_faces) else None
     if len(water_faces):
         positions.append(sea_positions)
         all_uvs.append(np.zeros((len(sea_positions), 2), dtype=np.float32))
@@ -612,7 +653,31 @@ def export_world(
             report.unread = world.unread
             guids = resource_paths(install)
             placed = place_structures(world, terrain, fs, guids, trees=trees, report=report.skipped)
+            if area is not None:
+                placed = [p for p in placed if xs[0] <= p.at[0] <= xs[-1] and zs[0] <= p.at[2] <= zs[-1]]
             report.structures = len(placed)
+            if placed and not boxes:
+                from .levelobjects import ObjectModels, write_level
+                from .materials import Materials
+
+                log(f"{name}: drawing {len(placed):,} placed models in their materials")
+                models = ObjectModels(fs, Materials(fs, 512))
+                placed = models.plan(placed)
+                unread = []
+                for p in placed:
+                    if models.get(p.model, p.size) is None:
+                        unread.append(p)
+                bx = None
+                if unread:
+                    bx = (np.concatenate([p.corners for p in unread]).astype(np.float32),
+                          np.concatenate([_BOX_FACES + 8 * i for i in range(len(unread))]))
+                stats = write_level(out, name, (grid.reshape(-1, 3), ground_faces, uvs, image), sea,
+                                    [p for p in placed if models.get(p.model, p.size) is not None], models, bx,
+                                    {"game": "arma-reforger", "world": name, "format": 3})
+                report.objects = stats
+                report.skipped.update({k: v for k, v in models.report.items() if k != "models read"})
+                log(f"{name}: written in {time.time() - started:.0f} s ({stats})")
+                return report
             if placed:
                 corners = np.concatenate([p.corners for p in placed]).astype(np.float32)
                 faces = np.concatenate([_BOX_FACES + 8 * i for i in range(len(placed))]) + offset
@@ -657,14 +722,17 @@ def _sea(heights: np.ndarray, cell: float, spacing: float) -> tuple[np.ndarray, 
 def add_verbs(sub) -> None:
     p = sub.add_parser("enfusion-worlds", help="list the worlds of an installed Arma Reforger")
     p.add_argument("--install", type=Path, default=None, help="the game's folder, if not in a Steam library")
-    p = sub.add_parser("enfusion-world", help="export an Arma Reforger world: terrain, its colour, the sea, building boxes")
+    p = sub.add_parser("enfusion-world", help="export an Arma Reforger world: terrain, its colour, the sea, the placed models")
     p.add_argument("world", help="the world's name as `enfusion-worlds` lists it")
     p.add_argument("-o", "--out", type=Path, default=None, help="the .glb (default: <world>.glb, in $HEAT3D_LEVELS/<game> when that is set)")
     p.add_argument("--install", type=Path, default=None, help="the game's folder, if not in a Steam library")
     p.add_argument("--ground-spacing", type=float, default=2.0, metavar="METRES", help="terrain vertex spacing in the file (default 2, the terrain's own)")
     p.add_argument("--texture-size", type=int, default=4096, metavar="PIXELS", help="the ground colour image's larger side (default 4096; 0 for none)")
     p.add_argument("--no-structures", action="store_true", help="leave out the placed models")
-    p.add_argument("--trees", action="store_true", help="also place trees and other vegetation (as boxes)")
+    p.add_argument("--trees", action="store_true", help="also place trees and other vegetation")
+    p.add_argument("--boxes", action="store_true", help="placed models as their boxes, untextured")
+    p.add_argument("--area", type=float, nargs=4, metavar=("X0", "Z0", "X1", "Z1"), default=None,
+                   help="only this rectangle of the world, metres (a sample)")
 
 
 def run(args) -> int:
@@ -690,6 +758,8 @@ def run(args) -> int:
             texture=args.texture_size,
             structures=not args.no_structures,
             trees=args.trees,
+            boxes=args.boxes,
+            area=tuple(args.area) if args.area else None,
         )
     except (LookupError, EnfusionError) as exc:
         print(exc, file=sys.stderr)
@@ -701,7 +771,7 @@ def run(args) -> int:
         f"{t.mismatches:,} of {t.shared:,} tile-edge vertices disagree"
         + (f"; colour {report.texture[0]} x {report.texture[1]}" if report.texture else "")
     )
-    print(f"  structure  {report.structures:>10,} boxes from {report.entities:,} entities")
+    print(f"  structure  {report.structures:>10,} placed from {report.entities:,} entities {report.objects or '(boxes)'}")
     print(f"  water      {report.water_triangles:>10,} triangles (the sea)")
     if report.skipped:
         print("  left out   " + ", ".join(f"{k}: {v:,}" for k, v in sorted(report.skipped.items())))

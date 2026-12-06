@@ -232,7 +232,7 @@ def cmd_models(args) -> int:
             levels = [merged_parts(builder.build(it["prefab"], k)) for k in chosen[1:]]
             e = pack.add(it["id"], merged_parts(b), it["domain"], it["class"], key=it["key"], pivots=pivots,
                          dm=b.dm, fingerprint=fp, size_points=size_points(b), levels=levels, axes=rotor_axes(b),
-                         sources=chosen,
+                         sources=chosen, mats=builder.mats,
                          extra={"name": it["name"], "nation": it.get("nation", ""), "prefab": it["prefab"]})
             shared[key] = it["id"]
             done += 1

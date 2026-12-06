@@ -25,6 +25,10 @@ Hit regions (`dm`): each hit zone of the prefabs (`ColliderNames`) as the surfac
 armour of the hull's triangle-mesh colliders split by game material, as `armour_<n>mm` plates with their
 thickness.
 
+Materials: each mesh keeps its UV set and its material (`materials.py`): the model's own, or the one its prefab
+assigns in its place (`MaterialAssignClass`); materials the game never draws (light portals, helpers, decals with
+no colour of their own) are left out. A part's triangles are `(vertices, faces, uv, face material ids)`.
+
 The model's own frame is x right, y up, z forward (left-handed); the pack's is x forward, y up, z right, so the
 triangles' order is turned to keep them facing out.
 """
@@ -39,6 +43,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .enfusion import EnfusionError
+from .materials import Materials
 from .prefab import Chain, Slot
 from .xob import Xob, colliders
 
@@ -108,18 +113,20 @@ class Built:
     notes: list = field(default_factory=list)
     models: list = field(default_factory=list)
 
-    def add(self, part: str, v: np.ndarray, f: np.ndarray) -> None:
+    def add(self, part: str, v: np.ndarray, f: np.ndarray, uv: np.ndarray | None = None,
+            fm: np.ndarray | None = None) -> None:
         if len(f):
-            self.parts.setdefault(part, []).append((v, f))
+            self.parts.setdefault(part, []).append(_item(v, f, uv, fm))
 
-    def add_aerial(self, part: str, v: np.ndarray, f: np.ndarray) -> None:
+    def add_aerial(self, part: str, v: np.ndarray, f: np.ndarray, uv: np.ndarray | None = None,
+                   fm: np.ndarray | None = None) -> None:
         """An aerial on `part`: the hull's become the part `aerial`, a turret's or gun's stay with it, unsized."""
         if not len(f):
             return
         if part in ("turret", "gun"):
-            self.unsized.setdefault(part, []).append((v, f))
+            self.unsized.setdefault(part, []).append(_item(v, f, uv, fm))
         else:
-            self.add("aerial", v, f)
+            self.add("aerial", v, f, uv, fm)
 
     def add_dm(self, name: str, v: np.ndarray, f: np.ndarray, extras: dict) -> None:
         """A hit region; one of the same name (the hull's and the turret's armour of one thickness) joins it."""
@@ -130,13 +137,22 @@ class Built:
         self.dm.append((name, v, f, extras))
 
 
-class Builder:
-    """Builds vehicles from an install's file system, keeping models it has read."""
+def _item(v, f, uv=None, fm=None) -> tuple:
+    """A triangle set: vertices, faces, per-vertex UV (zeros without) and per-face material id (-1 without)."""
+    f = np.asarray(f, np.int64).reshape(-1, 3)
+    uv = np.zeros((len(v), 2), np.float32) if uv is None else np.asarray(uv, np.float32)
+    fm = np.full(len(f), -1, np.int64) if fm is None else np.asarray(fm, np.int64)
+    return (v, f, uv, fm)
 
-    def __init__(self, fs) -> None:
+
+class Builder:
+    """Builds vehicles from an install's file system, keeping models it has read; `mats` resolves their materials."""
+
+    def __init__(self, fs, mats: Materials | None = None) -> None:
         from collections import OrderedDict
 
         self.fs = fs
+        self.mats = mats if mats is not None else Materials(fs)
         self._xob: dict[str, Xob | None] = {}
         self._mesh: OrderedDict = OrderedDict()
         self._mesh_bytes = 0
@@ -204,7 +220,8 @@ class Builder:
         turrets = [s for s in slots if re.search(r"turret", _leaf(s.prefab), re.I)]
         turret_slot = next((s for s in turrets if not CUPOLA.search(_leaf(s.prefab))), None)
         own_turret = turret_slot is None
-        self._model(out, model, np.eye(4), "hull", own_turret=own_turret, main=True, level=level)
+        self._model(out, model, np.eye(4), "hull", own_turret=own_turret, main=True, level=level,
+                    overrides=chain.materials())
         for s in slots:
             self._slot(out, x, np.eye(4), s, "turret" if s is turret_slot else _role(s.prefab, "hull"), level=level)
         if level == 0:
@@ -238,7 +255,7 @@ class Builder:
             return
         m = self._pivot(x, at, s)
         out.models.append(model)
-        self._model(out, model, m, role, own_turret=(role == "turret"), level=level)
+        self._model(out, model, m, role, own_turret=(role == "turret"), level=level, overrides=chain.materials())
         child = self.xob(model)
         for sub in chain.slots():
             inner = role if not role.startswith("rotor") else "hull"
@@ -253,7 +270,7 @@ class Builder:
             self._zones(out, chain, model, m)
 
     def _model(self, out: Built, model: str, m: np.ndarray, role: str, own_turret: bool, main: bool = False,
-               level: int = 0) -> None:
+               level: int = 0, overrides: dict | None = None) -> None:
         x = self.xob(model)
         if x is None:
             return
@@ -290,8 +307,12 @@ class Builder:
             out.pivots[role] = frame(place(m, x.nodes[at].world[:3, 3]) if at >= 0 else m[:3, 3])
         aerial = np.array([self._under_match(x, i, AERIAL_NAME) for i in range(len(names))], dtype=bool)
         for mesh in self.meshes(model, level):
+            mid, uv = self.surface(x, mesh, overrides)
+            if mid is None:
+                continue
             p = frame(place(m, mesh.positions))
             f = mesh.faces[:, ::-1]  # the frame change mirrors: turn the triangles back outward
+            fm = np.full(len(f), mid, np.int64)
             node = np.minimum(mesh.node, len(cls) - 1) if len(cls) else np.zeros(len(p), np.int64)
             vcls = cls[node] if len(cls) else np.array([role] * len(p), dtype=object)
             fcls = vcls[f[:, 0]]
@@ -304,8 +325,25 @@ class Builder:
             fa &= (fcls != "gear") & ~np.char.startswith(fcls.astype(str), "rotor")
             for part in set(fcls.tolist()):
                 sel = fcls == part
-                out.add(part, p, f[sel & ~fa])
-                out.add_aerial(part, p, f[sel & fa])
+                out.add(part, p, f[sel & ~fa], uv, fm[sel & ~fa])
+                out.add_aerial(part, p, f[sel & fa], uv, fm[sel & fa])
+
+    def surface(self, x: Xob, mesh, overrides: dict | None = None) -> tuple[int | None, np.ndarray]:
+        """A mesh's material id (None: a material the game never draws) and its UVs as that material lays its image
+        (its UV set, tiled and offset)."""
+        k = mesh.submesh.material
+        name, path = x.materials[k] if k < len(x.materials) else (mesh.material, "")
+        path = (overrides or {}).get(name.lower(), path)
+        mid = self.mats.id(path, name)
+        mat = self.mats.by_id(mid)
+        if mat.kind == "skip":
+            return None, np.zeros((0, 2), np.float32)
+        if mesh.uvs:
+            uv = mesh.uvs[min(mat.uv_set, len(mesh.uvs) - 1)]
+            uv = uv * np.array(mat.uv_scale, np.float32) + np.array(mat.uv_offset, np.float32)
+        else:
+            uv = np.zeros((len(mesh.positions), 2), np.float32)
+        return mid, uv.astype(np.float32)
 
     @staticmethod
     def _under(x: Xob, i: int, root: int) -> bool:
@@ -400,7 +438,7 @@ def shape_aerials(out: Built) -> None:
     """Moves the whip aerials found by their shape (see AERIAL_*) out of the hull, turret and gun."""
     pieces = []  # (part, item, triangles, points, low corner, high corner, axis segment or None)
     for part in ("hull", "turret", "gun"):
-        for k, (v, f) in enumerate(out.parts.get(part, [])):
+        for k, (v, f, *_rest) in enumerate(out.parts.get(part, [])):
             label = _pieces(v, f)
             order = np.argsort(label, kind="stable")
             for idx in np.split(order, np.flatnonzero(np.diff(label[order])) + 1):
@@ -430,7 +468,7 @@ def shape_aerials(out: Built) -> None:
         return
     grouped = set().union(*groups)
     tops = [float(pc[5][1]) for i, pc in enumerate(pieces) if i not in grouped]
-    tops += [float(v[np.unique(f)][:, 1].max()) for part in ("gear", "rotor") for v, f in out.parts.get(part, [])]
+    tops += [float(v[np.unique(f)][:, 1].max()) for part in ("gear", "rotor") for v, f, *_r in out.parts.get(part, [])]
     top = max(tops) if tops else -np.inf
     moved: dict = {}
     for group in groups:
@@ -439,12 +477,12 @@ def shape_aerials(out: Built) -> None:
                 moved.setdefault(pieces[i][:2], set()).update(pieces[i][2].tolist())
     for part in ("hull", "turret", "gun"):
         keep = []
-        for k, (v, f) in enumerate(out.parts.get(part, [])):
+        for k, (v, f, uv, fm) in enumerate(out.parts.get(part, [])):
             sel = np.zeros(len(f), dtype=bool)
             sel[list(moved.get((part, k), ()))] = True
             if (~sel).any():
-                keep.append((v, f[~sel]))
-            out.add_aerial(part, v, f[sel])
+                keep.append((v, f[~sel], uv, fm[~sel]))
+            out.add_aerial(part, v, f[sel], uv, fm[sel])
         if keep:
             out.parts[part] = keep
         else:
@@ -476,7 +514,7 @@ def rotor_axes(b: Built) -> dict:
     for name, items in b.parts.items():
         if not name.startswith("rotor") or name not in b.pivots:
             continue
-        p = np.concatenate([v[np.unique(f)] for v, f in items if len(f)])
+        p = np.concatenate([v[np.unique(f)] for v, f, *_r in items if len(f)])
         if len(p) < 3:
             continue
         q = p - p.mean(0)
@@ -496,17 +534,18 @@ def _merge(vs: list, fs: list) -> tuple[np.ndarray, np.ndarray]:
 
 
 def merged_parts(b: Built) -> dict:
-    """Each part as one triangle set, its unsized aerials included."""
+    """Each part as one triangle set `(vertices, faces, uv, face material ids)`, its unsized aerials included."""
     out = {}
     for k in sorted(set(b.parts) | set(b.unsized)):
         items = b.parts.get(k, []) + b.unsized.get(k, [])
-        out[k] = _merge([v for v, _ in items], [f for _, f in items])
+        v, f = _merge([it[0] for it in items], [it[1] for it in items])
+        out[k] = (v, f, np.concatenate([it[2] for it in items]), np.concatenate([it[3] for it in items]))
     return out
 
 
 def size_points(b: Built) -> np.ndarray:
     """The points the vehicle's size is measured over: every part's but the aerials'."""
-    pts = [v[np.unique(f)] for k, items in b.parts.items() if k != "aerial" for v, f in items if len(f)]
+    pts = [v[np.unique(f)] for k, items in b.parts.items() if k != "aerial" for v, f, *_r in items if len(f)]
     return np.concatenate(pts) if pts else np.zeros((0, 3))
 
 
@@ -525,13 +564,14 @@ def fingerprint(fs, b: Built, prefab_texts: list[str]) -> str:
 
 
 def geometry_key(b: Built) -> str:
-    """Two prefabs with the same models in the same places share one file."""
+    """Two prefabs with the same models in the same places and the same materials share one file."""
     h = hashlib.sha256()
     for k in sorted(set(b.parts) | set(b.unsized)):
-        for v, f in b.parts.get(k, []) + b.unsized.get(k, []):
+        for v, f, _uv, fm in b.parts.get(k, []) + b.unsized.get(k, []):
             h.update(k.encode())
             h.update(np.round(np.asarray(v, np.float64).sum(0), 3).tobytes())
             h.update(str(len(f)).encode())
+            h.update(np.unique(fm).tobytes())  # material ids: a prefab that paints the same models otherwise differs
     for name, v, f, _ex in b.dm:
         h.update(name.encode())
         h.update(str(len(f)).encode())

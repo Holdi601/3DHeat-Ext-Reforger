@@ -3,8 +3,8 @@
 **What is it?** This tool turns an Arma Reforger world, read from your own
 install, into a 3D model you can fly over in the
 [3DHeat](https://github.com/Holdi601/3DHeat) viewer: the terrain in the colours
-of its own ground textures, the sea, and every placed building and object as a
-box.
+of its own ground textures, the sea, and every placed building and object as
+itself, in its own textures.
 
 **Why would I use it?** So heat from Arma Reforger has the ground and the
 buildings under it, in the game's own metres.
@@ -110,7 +110,7 @@ and a line per world. Without pip, the tool finds GameFiles in
 | `worlds [--install FOLDER]` | where the game is, and every world with a terrain | [worlds and world](https://holdi601.github.io/3DHeat-Ext-Reforger/level-arma-reforger.html) |
 | `world <world> [-o FILE] [options]` | one world as a `.glb` | [worlds and world](https://holdi601.github.io/3DHeat-Ext-Reforger/level-arma-reforger.html) |
 | `catalog [-o FILE] [--game FOLDER]` | every vehicle and weapon prefab of the install (name, class, faction, model, the real vehicle), and the magazines, cartridges, weapon attachments, equipment (binoculars, radios, maps, compasses, medical kits, detonators, mine flags ...), backpacks, clothing and soldiers, as `catalog.json`, by default `$HEAT3D_LEVELS/arma-reforger/catalog.json`; for the viewer's unit names and order | - |
-| `models [-o LEVELS] [--game FOLDER] [--only ID...] [--force]` | every catalogued vehicle's model as a local model pack in `<levels>/model-packs/arma-reforger/` (a `.glb` per vehicle at the game's own three levels of detail: the finest whole, the next, and a light far one - the coarsest with 600 to 8,000 triangles, else one simplified to about 8,000; every visible slot - wheels, turret and weapons, rotors, doors, glass, seats, cupolas, antennas, decals - in its rest pose; hull, wheels, turret, gun and rotors as the viewer moves them, a part over 65,000 vertices split in chunks, the radio antennas as `aerial`, left out of the vehicle's size; hit zones and armour plates by thickness under `dm`); prefabs with the same models share one file. The pack stays on your machine | - |
+| `models [-o LEVELS] [--game FOLDER] [--only ID...] [--force]` | every catalogued vehicle's model as a local model pack in `<levels>/model-packs/arma-reforger/` (a `.glb` per vehicle at the game's own three levels of detail: the finest whole, the next, and a light far one - the coarsest with 600 to 8,000 triangles, else one simplified to about 8,000; every visible slot - wheels, turret and weapons, rotors, doors, glass, seats, cupolas, antennas, decals - in its rest pose; hull, wheels, turret, gun and rotors as the viewer moves them, a part over 65,000 vertices split in chunks, the radio antennas as `aerial`, left out of the vehicle's size; hit zones and armour plates by thickness under `dm`; each part in the game's materials: one primitive per material with its UVs, a base-colour image of at most 1,024 px - the layered vehicle paint baked into one - and its colour as `COLOR_0`, nets and decals cut out (MASK), glass see-through (BLEND), about 3 MB of images a vehicle at most); prefabs with the same models and materials share one file. The pack stays on your machine | - |
 | `status [--json]` | every map of the install (Everon `Eden`, Arland, Kolguyev `Cain`, newer ones) as `new`, `changed`, `outdated` or `current` against the levels already written (`manifest.json` in the levels folder); `--all-worlds` also lists the editor and test worlds | - |
 | `all [--force]` | every map `status` does not call current: `<World>.glb`, `<World>.layouts.json` and its manifest entry | - |
 | `extract [ids] [--new] [--changed] [--outdated] [--progress-json]` | the same for chosen maps, one JSON line per map (the standalone program's own `status` and `extract` work the same way from `.heat3d-extract.json`) | - |
@@ -125,7 +125,8 @@ and a line per world. Without pip, the tool finds GameFiles in
 
 ```bash
 heat3d-reforger-maps world <world> -o world.glb
-heat3d-reforger-maps world <world> --trees                    # vegetation too, as boxes
+heat3d-reforger-maps world <world> --trees                    # vegetation too
+heat3d-reforger-maps world <world> --area 2950 2650 3350 3050 # only this rectangle (metres), a sample
 heat3d-reforger-maps world <world> --texture-size 0           # flat colour, small file
 ```
 
@@ -136,7 +137,9 @@ heat3d-reforger-maps world <world> --texture-size 0           # flat colour, sma
 | `--ground-spacing METRES` | the terrain's vertex spacing in the file (default 2, the terrain's own) |
 | `--texture-size PIXELS` | the ground colour image's larger side (default 4096; 0 for none) |
 | `--no-structures` | leave out the placed models |
-| `--trees` | also place trees and other vegetation (as boxes) |
+| `--trees` | also place trees and other vegetation (their leaves cut out of their cards) |
+| `--boxes` | the placed models as their boxes, untextured (the look of levels before 0.9.0) |
+| `--area X0 Z0 X1 Z1` | only this rectangle of the world, in metres: the ground, its colour, the sea and the models in it |
 
 Exit status: 0 done; 1 reading failed; 2 the game, the world, the file or
 GameFiles not found (the message says which, and what to do). Every option,
@@ -145,7 +148,12 @@ as the program prints it: [Command reference](https://holdi601.github.io/3DHeat-
 ## What comes out, and loading it
 
 One glTF binary in the game's own coordinates (x east, y up, z north, metres):
-`ground:<world>`, `water:<world>` and `structure:<world>`. Load it in the
+`ground:<world>` (with its colour map), `water:<world>` and a `structure:<model>` node per placed model, each
+model's mesh read once at one of its own levels of detail and shared by every place it stands, in its materials
+(images at most 512 px, one per material; leaves, fences and decals cut out by their alpha; glass see-through;
+every primitive with its colour as `COLOR_0`). A whole map is kept to about 12 million triangles of placed
+models: the models' levels of detail get coarser together, and on the largest maps the smallest models are left
+out (the command prints how many). Load it in the
 viewer's **Background / level** panel
 ([loading a level](https://holdi601.github.io/3DHeat/levels.html)); the game's
 frame is left-handed, and the viewer's *invert world axis* shows it unmirrored.

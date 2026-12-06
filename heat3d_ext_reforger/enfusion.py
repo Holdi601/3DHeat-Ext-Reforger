@@ -236,12 +236,15 @@ def unlz4_blocks(data: bytes, total: int, at: int = 0) -> bytes:
     return bytes(out)
 
 
-#: DXGI formats this decodes from a `COPY` level: bytes per 4x4 block.
-_BLOCKS = {71: 8, 72: 8, 77: 16, 78: 16, 80: 8, 83: 16, 98: 16, 99: 16}
+#: DXGI formats this decodes from a `COPY` level: bytes per 4x4 block (BC1, BC2, BC3, BC4, BC5, BC7, linear and sRGB).
+_BLOCKS = {71: 8, 72: 8, 74: 16, 75: 16, 77: 16, 78: 16, 80: 8, 81: 8, 83: 16, 84: 16, 98: 16, 99: 16}
+#: Plain formats: bytes per pixel (RGBA8, BGRA8, R8).
+_PLAIN = {28: 4, 29: 4, 87: 4, 91: 4, 61: 1}
 
 
-def read_edds(data: bytes) -> np.ndarray:
-    """The largest level of an `.edds` as (height, width, 4) uint8 RGBA."""
+def read_edds(data: bytes, largest: int | None = None) -> np.ndarray:
+    """A level of an `.edds` as (height, width, 4) uint8 RGBA: the largest, or with `largest` the smallest level whose
+    longer side is at least that many pixels (the largest when none is)."""
     import io
 
     from PIL import Image
@@ -263,18 +266,33 @@ def read_edds(data: bytes) -> np.ndarray:
     sizes = [size for _tag, size in records]
     if at + sum(sizes) != len(data):
         raise EnfusionError(f"level records add up to {at + sum(sizes)} bytes, the file is {len(data)}")
-    tag, size = records[-1]
-    payload = data[len(data) - size :]
+    pick = mips - 1  # records run smallest first: the last is the full size
+    if largest:
+        while pick > 0 and max(width, height) >> (mips - pick) >= largest:
+            pick -= 1
+    shift = mips - 1 - pick
+    w, h = max(1, width >> shift), max(1, height >> shift)
+    tag, size = records[pick]
+    start = at + sum(sizes[:pick])
+    payload = data[start : start + size]
     if tag == b"LZ4 ":
         payload = unlz4(payload)
     elif tag != b"COPY":
-        raise EnfusionError(f"the largest level is stored as {tag!r}, which is not read")
+        raise EnfusionError(f"a level stored as {tag!r} is not read")
+    if dxgi in _PLAIN:
+        n = _PLAIN[dxgi]
+        if len(payload) != w * h * n:
+            raise EnfusionError(f"a level is {len(payload)} bytes, not {w} x {h} of format {dxgi}")
+        a = np.frombuffer(payload, np.uint8).reshape(h, w, n)
+        if n == 1:
+            return np.concatenate([np.repeat(a, 3, 2), np.full((h, w, 1), 255, np.uint8)], 2)
+        return (a[..., [2, 1, 0, 3]] if dxgi in (87, 91) else a).copy()
     per = _BLOCKS.get(dxgi)
     if per is None:
         raise EnfusionError(f"DXGI format {dxgi} is not read")
-    if len(payload) != -(-width // 4) * -(-height // 4) * per:
-        raise EnfusionError(f"the largest level is {len(payload)} bytes, not {width} x {height} of format {dxgi}")
+    if len(payload) != -(-w // 4) * -(-h // 4) * per:
+        raise EnfusionError(f"a level is {len(payload)} bytes, not {w} x {h} of format {dxgi}")
     # PIL decodes the linear and sRGB variants alike; the bytes are the same.
-    plain = {72: 71, 78: 77, 99: 98}.get(dxgi, dxgi)
-    with Image.open(io.BytesIO(_dds(width, height, plain, payload))) as image:
+    plain = {72: 71, 75: 74, 78: 77, 81: 80, 84: 83, 99: 98}.get(dxgi, dxgi)
+    with Image.open(io.BytesIO(_dds(w, h, plain, payload))) as image:
         return np.asarray(image.convert("RGBA"), dtype=np.uint8).copy()

@@ -5,7 +5,8 @@ Read from the files themselves; nothing here comes from the engine's tools. What
 
 - `HEAD`: the model's bounds, then a string pool (`u32` size at 56, strings from 60, each null-terminated), a
   table of two `u16` pool indices per material (name, resource path), the node tree, and one block per level of
-  detail. Counts: `u16` materials at 44, `u16` nodes at 46, `u32` levels at 48.
+  detail. Counts: `u16` materials at 44, `u16` nodes at 46, `u8` levels at 48. A model of no nodes holds a record of its
+  own (24 or 36 bytes) before its levels.
 - A node is 36 bytes: `u32` name (pool index), translation (3 `f32`), rotation quaternion (x, y, z, w), `i16` next
   sibling and `i16` first child (-1: none). Node 0 is the root; transforms are relative to the parent. Positions
   are metres with x to the model's right, y up and z forward.
@@ -18,9 +19,12 @@ Read from the files themselves; nothing here comes from the engine's tools. What
 - A submesh's data, in order: two triangle lists of `u16` indices (the first over its vertices, the second over
   the seam-split ones), then the vertex streams and, last, 16 bytes per skin record (four `u8` bone slots, three
   `f32` weights; the fourth weight is what is left). Positions come first, 12 bytes each, or 16 when the submesh
-  is skinned (the fourth `u32` is the vertex's skin record). The other streams' sizes follow from the format.
+  is skinned (the fourth `u32` is the vertex's skin record). Then per-vertex streams, stream after
+  stream: the packed normal, the vertex colour (format bit `0x20`), then the UV sets, a vertex's sets side by side
+  (two with bit `0x80`). A UV is two `i16` (-32767..32767) spanning the set's range in the header (its first four `f32`: lowest u,
+  highest u, lowest v, highest v). Last, per seam-split vertex, its vertex index and tangent frame.
 
-Only geometry is read: positions, the first triangle list, and which node each vertex follows.
+Read: positions, the first triangle list, the UV sets, and which node each vertex follows.
 """
 
 from __future__ import annotations
@@ -53,6 +57,7 @@ class Submesh:
     material: int
     uv_sets: int
     bones: list[int]
+    uv_ranges: list = field(default_factory=list)  # per UV set: (lowest u, highest u, lowest v, highest v)
 
     @property
     def skinned(self) -> bool:
@@ -84,6 +89,7 @@ class Mesh:
     positions: np.ndarray
     faces: np.ndarray
     node: np.ndarray
+    uvs: list = field(default_factory=list)  # per UV set: (n, 2) float32, v down as the textures are stored
 
 
 def _quat(q) -> np.ndarray:
@@ -120,7 +126,7 @@ class Xob:
         values = struct.unpack_from("<6f", h, 4)
         self.bounds = (np.array(values[:3]), np.array(values[3:]))
         nmat, nnode = struct.unpack_from("<HH", h, 44)
-        (nlod,) = struct.unpack_from("<I", h, 48)
+        nlod = h[48]  # one byte: a model without nodes has more in the bytes after it
         (size,) = struct.unpack_from("<I", h, 56)
         pool = [s.decode("utf-8", "replace") for s in h[60 : 60 + size].split(b"\0")[:-1]]
         at = 60 + size
@@ -154,6 +160,9 @@ class Xob:
             world = self.nodes[p].world @ local if 0 <= p < i else local
             self.nodes.append(Node(name, p, local, world))
         self.lods: list[Lod] = []
+        if nlod and not nnode and h[at : at + 4] != b"LZO4":
+            found = h.find(b"LZO4", at, at + 128)  # a model without nodes holds a short record of its own here
+            at = found if found >= 0 else at
         for _ in range(nlod):
             if h[at : at + 4] != b"LZO4":
                 raise EnfusionError("a level of detail without its LZO4 mark")
@@ -165,10 +174,11 @@ class Xob:
                 bounds = struct.unpack_from("<6f", h, at + 4)
                 at += 44
                 a, b, c, d, _e, _f, mat, uvs, nb = struct.unpack_from("<HHHHHhHBB", h, at)
+                ranges = [struct.unpack_from("<4f", h, at + 20 + 20 * j) for j in range(uvs)]
                 at += 20 + 20 * uvs
                 bones = list(h[at : at + nb])
                 at += nb
-                subs.append(Submesh(fmt, bounds, a, b, c, d, mat, uvs, bones))
+                subs.append(Submesh(fmt, bounds, a, b, c, d, mat, uvs, bones, ranges))
             at += 28 * nbox
             self.lods.append(Lod(dist, off, packed, unpacked, subs))
 
@@ -210,7 +220,15 @@ class Xob:
             elif s.bones:
                 node[:] = s.bones[0]
             name = self.materials[s.material][0] if s.material < len(self.materials) else ""
-            out.append(Mesh(s, name, positions, faces, node))
+            uvs = []
+            first = at + lists + stride * s.vertices + 4 * s.vertices * (1 + bool(s.fmt[3] & 0x20))
+            sets = s.uv_ranges[: 1 + bool(s.fmt[3] & 0x80)]
+            block = np.frombuffer(raw, np.int16, 2 * len(sets) * s.vertices, first).reshape(s.vertices, len(sets), 2)
+            for j, r in enumerate(sets):
+                t = (block[:, j].astype(np.float32) / 32767.0 + 1) * 0.5
+                lo = np.array([r[0], r[2]], np.float32)
+                uvs.append(lo + t * (np.array([r[1], r[3]], np.float32) - lo))
+            out.append(Mesh(s, name, positions, faces, node, uvs))
             at = end
         if at != len(raw):
             raise EnfusionError(f"level {level}: {len(raw) - at} bytes left after its submeshes")

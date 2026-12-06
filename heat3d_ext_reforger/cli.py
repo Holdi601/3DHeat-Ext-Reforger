@@ -29,7 +29,7 @@ PROG = "heat3d-reforger-maps"
 #: The verbs, and the names 3DHeat GameFiles gave them.
 VERBS = {
     "worlds": ("enfusion-worlds", "list the worlds of an installed Arma Reforger"),
-    "world": ("enfusion-world", "export an Arma Reforger world: terrain, its colour, the sea, building boxes"),
+    "world": ("enfusion-world", "export an Arma Reforger world: terrain, its colour, the sea, the placed models"),
 }
 
 

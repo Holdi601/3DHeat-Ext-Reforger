@@ -7,6 +7,8 @@ hit zones and model line by line. `Prefab` reads one file into blocks and `Chain
 child first:
 
 - `model()`: the `.xob` its `MeshObject` draws;
+- `materials()`: the materials its `MeshObject` puts in place of the model's own (`MaterialAssignClass`:
+  `SourceMaterial` -> `AssignedMaterial`), child first;
 - `slots()`: the entity slots (`SlotManagerComponent` and the compartment, turret and wheel slot lists), each
   with the node it hangs on (`PivotID`), its `Offset` and `Angles`, and the prefab it holds;
 - `hit_zones()`: each hit zone's class and the collider names it covers (`ColliderNames`);
@@ -136,6 +138,18 @@ class Chain:
                 if b.kind == "MeshObject" and b.get("Object"):
                     return ref(b.get("Object"))
         return ""
+
+    def materials(self) -> dict[str, str]:
+        """{the model's material name (lower case): the `.emat` the prefab draws in its place}, child first."""
+        out: dict[str, str] = {}
+        for f in self.files:
+            for b in f.walk():
+                if b.kind != "MaterialAssignClass":
+                    continue
+                src, dst = b.get("SourceMaterial").strip('"').lower(), ref(b.get("AssignedMaterial"))
+                if src and dst and src not in out:
+                    out[src] = dst
+        return out
 
     def slots(self) -> list[Slot]:
         merged: dict[str, Slot] = {}

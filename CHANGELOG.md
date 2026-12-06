@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.0
+
+- `models`: vehicles in their own textures. Each part has one primitive per game material, with its UVs (`TEXCOORD_0`)
+  and a base-colour image of at most 1,024 px (JPEG, PNG only where the alpha cuts something out), shared by every
+  level of detail. The layered vehicle paint (base, camouflage and wear layers by the model's mask) is baked into one
+  image; prefab material overrides are followed. Nets, foliage and decals are cut out (`MASK`), glass is see-through
+  (`BLEND`, extras `kind: glass`), light portals and rivet/wear decals are left out. Every primitive carries its
+  colour as `COLOR_0` (the image's mean), for viewers without textures. About 3 MB of images a vehicle at most (the
+  largest images halve until they fit). Unit file format 2; the root node's extras give `imageBytes`.
+- `world`: placed models drawn as themselves, in their materials and textures (images at most 512 px, one per
+  material, shared across the map), one mesh per model shared by every place it stands. A map keeps its placed models
+  to about 12 million triangles: each model's level of detail is chosen by size (buildings, small objects,
+  vegetation), the budgets halve together until they fit, and on the largest maps the smallest models are left out
+  after that. `--boxes` gives the old untextured boxes, `--area X0 Z0 X1 Z1` one rectangle of the world (a sample).
+  Level format 3: `all` and `extract --outdated` redo the maps.
+- Textures: `.edds` reads the mip level a size needs, and the plain RGBA, BGRA and R8 formats besides BCn.
+- Models: the level-of-detail count is read as one byte (some models did not read before), and models without
+  nodes read (they carry one more record before their first level).
+
 ## 0.8.1
 
 - `models`: a light far level. The far level is now the coarsest of the game's levels with 600 to 8,000 triangles

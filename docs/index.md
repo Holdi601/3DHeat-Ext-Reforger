@@ -9,7 +9,7 @@ nav_order: 1
 install**, into a 3D level - a model of the map you can fly over - for the
 [3DHeat](https://github.com/Holdi601/3DHeat) viewer
 ([documentation](https://holdi601.github.io/3DHeat/)): the terrain in its own
-colours, the sea, and every building and object the world places, as a box.
+colours, the sea, and every building and object the world places, in its own textures.
 
 **Why would I use it?** So heat from Arma Reforger has the ground and the
 buildings under it, in the game's own metres: no placing or scaling in the

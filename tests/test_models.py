@@ -17,14 +17,16 @@ def _form(chunks: list[tuple[bytes, bytes]]) -> bytes:
     return b"FORM" + struct.pack(">I", len(body)) + body
 
 
-def make_xob(nodes, faces, positions, node_of_vertex=None, box=None, more=()) -> bytes:
+def make_xob(nodes, faces, positions, node_of_vertex=None, box=None, more=(), uvs=None, material=None) -> bytes:
     """A model: `nodes` [(name, parent, (x, y, z))], one submesh (skinned when `node_of_vertex`) at its finest level
-    and one plain submesh at each further level `more` [(faces, positions)]."""
-    strings = ["paint", "{0000000000000001}paint.emat"] + [n for n, _p, _t in nodes]
+    and one plain submesh at each further level `more` [(faces, positions)]; `uvs` one or two UV sets of the first
+    level ((n, 2) arrays, stored as the game does: i16 over each set's range); `material` its (name, .emat path)."""
+    strings = list(material or ("paint", "{0000000000000001}paint.emat")) + [n for n, _p, _t in nodes]
     if box:
         strings += [box[0], "FireGeo", "armor_5mm.gamemat"]
     pool = b"".join(s.encode() + b"\0" for s in strings)
     levels = [(faces, positions, node_of_vertex)] + [(f, q, None) for f, q in more]
+    sets = [np.asarray(u, np.float64) for u in (uvs or [])]
     head = bytearray(struct.pack("<I6f", 0, -10, -10, -10, 10, 10, 10))
     head += bytes(44 - len(head))
     head += struct.pack("<HHIII", 1, len(nodes), len(levels), 0, len(pool)) + pool
@@ -36,21 +38,35 @@ def make_xob(nodes, faces, positions, node_of_vertex=None, box=None, more=()) ->
         first = children[i][0] if children[i] else -1
         head += struct.pack("<I3f4fhh", 2 + i, *t, 0, 0, 0, 1, nxt, first)
     blocks = []  # per level: (lod record without its data place, submesh record, packed data, unpacked size)
-    for faces, positions, nov in levels:
+    for li, (faces, positions, nov) in enumerate(levels):
         faces = np.asarray(faces, np.uint16)
         pos = np.asarray(positions, np.float32)
         n, a = len(pos), len(faces)
         skinned = nov is not None
         bones = sorted(set(nov)) if skinned else []
-        fmt = bytes([0, 0, 0, 0x1F if skinned else 0x0F])
+        my_sets = sets if li == 0 and sets else []
+        two = len(my_sets) == 2
+        fmt = bytes([0, 0, 0, (0x1F if skinned else 0x0F) | (0x80 if two else 0)])
         lo, hi = pos.min(0), pos.max(0)
         data = faces.tobytes() * 2
         if skinned:
             data += np.concatenate([pos, np.arange(n, dtype=np.uint32).view(np.float32)[:, None]], 1).astype(np.float32).tobytes()
         else:
             data += pos.tobytes()
-        per_vertex = 24 if skinned else 20
-        data += bytes((per_vertex - (16 if skinned else 12)) * n + 12 * n)
+        data += bytes(4 * n)  # packed normals
+        if my_sets:
+            block = np.zeros((n, len(my_sets), 2), np.int16)
+            ranges = []
+            for j, u in enumerate(my_sets):
+                lo_u, hi_u = u.min(0), u.max(0)
+                span = np.where(hi_u > lo_u, hi_u - lo_u, 1)
+                block[:, j] = np.round(((u - lo_u) / span * 2 - 1) * 32767).astype(np.int16)
+                ranges.append((lo_u[0], lo_u[0] + span[0], lo_u[1], lo_u[1] + span[1]))
+            data += block.tobytes()
+        else:
+            data += bytes(4 * n)
+            ranges = [(0, 1, 0, 1)]
+        data += bytes((20 if two else 12) * n)  # the seam-split records
         if skinned:
             for k in range(n):
                 data += bytes([bones.index(nov[k]), 0, 0, 0]) + struct.pack("<3f", 1, 0, 0)
@@ -58,8 +74,8 @@ def make_xob(nodes, faces, positions, node_of_vertex=None, box=None, more=()) ->
         assert len(data) <= 1 << 16
         lod = b"LZO4" + struct.pack("<IIfI", 1, 0, 0.5, 0)
         sub = fmt + struct.pack("<6f", *lo, *hi) + bytes(16)
-        sub += struct.pack("<HHHHHhHBBBBH", a, n, n, n if skinned else 0, 0, -1, 0, 1, len(bones), 0, 0, 0)
-        sub += bytes(20) + bytes(bones)
+        sub += struct.pack("<HHHHHhHBBBBH", a, n, n, n if skinned else 0, 0, -1, 0, len(ranges), len(bones), 0, 0, 0)
+        sub += b"".join(struct.pack("<5f", *r, 1.0) for r in ranges) + bytes(bones)
         blocks.append((lod, sub, packed, len(data)))
     head_size = len(head) + sum(len(lod) + 12 + len(sub) for lod, sub, _p, _n in blocks)
     coll = b""
@@ -213,7 +229,7 @@ def test_vehicle_parts_pivots_and_hit_zones():
         t = np.asarray(v, float)[np.asarray(f)]
         return np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum()
 
-    v, f = parts["hull"]
+    v, f, *_ = parts["hull"]
     assert np.sign(volume(v, f)) == np.sign(volume([[-1, 0, -2], [1, 0, -2], [0, 2, 0], [0, 0, 2]], TET))
 
 
