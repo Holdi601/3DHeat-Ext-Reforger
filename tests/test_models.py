@@ -292,15 +292,16 @@ def test_pack_writes_the_aerial_and_sizes_without_it(tmp_path):
 # --- the game's own levels of detail ------------------------------------------------------------------------------
 
 
-def test_pick_levels_full_coarse_and_the_first_far_level_with_enough_triangles():
-    from heat3d_ext_reforger.modelpack import FAR_MIN, pick_levels
+def test_pick_levels_full_coarse_and_a_light_far_level():
+    from heat3d_ext_reforger.modelpack import FAR_MAX, FAR_MIN, pick_levels
 
-    assert FAR_MIN == 600
-    assert pick_levels([90000, 30000, 8000, 900, 40]) == [0, 1, 2]
-    # A far level under FAR_MIN is passed over for a later one that has enough.
+    assert (FAR_MIN, FAR_MAX) == (600, 8000)
+    # The far level: the coarsest game level with 600 to 8,000 triangles.
+    assert pick_levels([90000, 30000, 8000, 900, 40]) == [0, 1, 3]
     assert pick_levels([90000, 30000, 500, 700, 40]) == [0, 1, 3]
-    # None after the coarse one has enough: the next one all the same.
-    assert pick_levels([90000, 30000, 500, 200]) == [0, 1, 2]
+    # None within: the lightest one over 8,000 (simplified from it later); none of those either: none.
+    assert pick_levels([300000, 160000, 62000, 14000, 300]) == [0, 1, 3]
+    assert pick_levels([90000, 30000, 500, 200]) == [0, 1]
     # Levels that are not coarser than the finest are no coarse level; one level only: the rest is simplified.
     assert pick_levels([5000, 5000, 1200]) == [0, 2]
     assert pick_levels([5000]) == [0]
@@ -368,6 +369,24 @@ def test_pack_writes_the_game_levels_whole_and_split_chunks_keep_their_joint(tmp
     assert max(counts) <= 65000
     assert sum(gltf["accessors"][gltf["meshes"][n["mesh"]]["primitives"][0]["indices"]]["count"]
                for n in kids.values()) == 3 * full
+
+
+def test_far_level_is_light_and_keeps_its_parts():
+    from heat3d_ext_reforger.modelpack import FAR_MAX, FAR_MIN, far_target, game_lods, tris
+
+    assert far_target(62000) == FAR_MAX and far_target(3000) == 1000 and far_target(900) == FAR_MIN
+    full, coarse = {"hull": _grid(200)}, {"hull": _grid(120)}
+    heavy = {"hull": _grid(60), "turret": _grid(30, 5.0), "gun": _grid(12, 9.0)}  # 7,442 + 1,682 + 242 tris
+    lods, simplified = game_lods([full, coarse, heavy], "ground")
+    assert lods[0] is full and lods[1] is coarse and simplified == [False, False, True]
+    assert set(lods[2]) == {"hull", "turret", "gun"}  # every part (and so its joint) kept
+    assert FAR_MIN <= tris(lods[2]) <= 1.1 * FAR_MAX
+    light = {"hull": _grid(40)}  # 3,042 tris: a game level within the range stays whole
+    lods, simplified = game_lods([full, coarse, light], "ground")
+    assert lods[2] is light and simplified == [False, False, False]
+    # No far level in the game: one simplified from the coarse one, never under FAR_MIN.
+    lods, simplified = game_lods([full, {"hull": _grid(30)}], "ground")
+    assert simplified == [False, False, True] and FAR_MIN * 0.9 <= tris(lods[2]) < 2 * 29 * 29
 
 
 def test_pack_simplifies_only_the_levels_the_game_lacks(tmp_path):

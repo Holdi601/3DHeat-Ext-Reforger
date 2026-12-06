@@ -13,8 +13,9 @@ viewer's figure frame (x forward, y up, z right) about the unit's own origin. `b
 leave the aerials out.
 
 The levels are the game's own: full = the models' finest level whole (never simplified), coarse = their next level,
-far = the first level after that with at least FAR_MIN triangles (`pick_levels`); only a unit whose models have no
-such level gets one simplified from the level before (`BUDGET`). A part over VERT_CAP vertices is split in chunks
+far = the coarsest level after that with FAR_MIN to FAR_MAX triangles (`pick_levels`). A far level the game lacks is
+simplified part by part to about FAR_MAX (never under FAR_MIN) from the lightest game level above it, a coarse level
+the game lacks from the full one (`BUDGET`). A part over VERT_CAP vertices is split in chunks
 (`hull`, `hull.2`, ...; a turret's chunks keep its joint), as the viewer packs a part's positions in 16 bits.
 
 Catalogue: `catalog.json` (`{format: "3dheat-catalog", version: 1, game, gameBuild, source, items: [{id, kind,
@@ -40,9 +41,11 @@ PARTS = ("hull", "gear", "turret", "gun", "rotor", "aerial")
 #: Triangles of a simplified coarse and far level, by domain: only for a unit whose models have no such level.
 BUDGET = {"person": (2000, 500), "ground": (12000, 1500), "air": (12000, 1500), "heli": (12000, 1500),
           "sea": (30000, 4000), "item": (800, 200)}
+#: The far level is light: at most about this many triangles over the whole unit (the viewer draws it below ~40 px).
+FAR_MAX = 8000
 #: The most vertices a part holds: the viewer packs a part's positions in 16 bits (it throws over 65,535).
 VERT_CAP = 65000
-#: The far level: the first of the game's levels after the coarse one with at least this many triangles.
+#: The far level has at least this many triangles (a coarser game level is passed over, a simplified one stops here).
 FAR_MIN = 600
 
 
@@ -121,21 +124,30 @@ def simplify(parts: dict, budget: int) -> dict:
 
 def pick_levels(tris_per_level: list[int]) -> list[int]:
     """The game's levels used as full, coarse and far, as their indices: the finest (0); the first with fewer
-    triangles; after it the first with at least FAR_MIN triangles, else the next one. Fewer than three when the game
-    has no such levels (the rest is then simplified from the last)."""
+    triangles; after it the coarsest with FAR_MIN to FAR_MAX triangles, else the lightest one over FAR_MAX (the far
+    level is then simplified from it, `game_lods`). Fewer than three when the game has no such levels (the rest is then
+    simplified from the last)."""
     if not tris_per_level:
         return []
+    t = tris_per_level
     chain = [0]
-    rest = [i for i in range(1, len(tris_per_level)) if tris_per_level[i] < tris_per_level[0]]
+    rest = [i for i in range(1, len(t)) if t[i] < t[0]]
     if rest:
         chain.append(rest[0])
         after = rest[1:]
-        far = [i for i in after if tris_per_level[i] >= FAR_MIN]
-        if far:
-            chain.append(far[0])
-        elif after:
-            chain.append(after[0])
+        fits = [i for i in after if FAR_MIN <= t[i] <= FAR_MAX]
+        over = [i for i in after if t[i] > FAR_MAX]
+        if fits:
+            chain.append(min(fits, key=lambda i: (t[i], -i)))
+        elif over:
+            chain.append(min(over, key=lambda i: (t[i], -i)))
     return chain
+
+
+def far_target(n: int) -> int:
+    """The triangles a simplified far level is made with, from a source of `n`: about FAR_MAX, never under FAR_MIN,
+    a third of a source that is already under FAR_MAX."""
+    return max(FAR_MIN, min(FAR_MAX, n // 3 if n <= FAR_MAX else FAR_MAX))
 
 
 def chunks(v: np.ndarray, f: np.ndarray, cap: int = VERT_CAP) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -188,14 +200,23 @@ def part_rank(name: str) -> tuple:
 
 
 def game_lods(levels: list[dict], domain: str) -> tuple[list[dict], list[bool]]:
-    """Three levels from the game's chosen levels (full, coarse, far as `pick_levels` gave them); a missing one is
-    simplified from the level before. Returns the levels and, per level, whether it was simplified."""
+    """Three levels from the game's chosen levels (full, coarse, far as `pick_levels` gave them): a missing coarse one
+    simplified from the full one; the far one simplified part by part to `far_target` when it is over FAR_MAX or
+    missing (from the coarse one; a source already within FAR_MIN is taken as it is). Returns the levels and, per
+    level, whether it was simplified."""
     lods, simplified = list(levels[:3]), [False] * min(3, len(levels))
-    budgets = BUDGET.get(domain, BUDGET["ground"])
-    while len(lods) < 3:
-        last = lods[-1]
-        lods.append(simplify(last, min(budgets[len(lods) - 1], max(12, tris(last) // 3))))
+    if len(lods) == 1:
+        full = lods[0]
+        lods.append(simplify(full, min(BUDGET.get(domain, BUDGET["ground"])[0], max(12, tris(full) // 3))))
         simplified.append(True)
+    if len(lods) == 2:
+        lods.append(lods[1])
+        simplified.append(False)
+    far = lods[2]
+    n = tris(far)
+    if n > FAR_MAX or (len(levels) < 3 and n > FAR_MIN):
+        lods[2] = simplify(far, far_target(n))
+        simplified[2] = tris(lods[2]) < n
     return lods, simplified
 
 
