@@ -23,6 +23,17 @@ red. What is read, by class:
 - Light portals, water-culling and shadow helpers are never drawn: `kind` `skip`.
 
 A material whose maps do not read is drawn in its colour alone; nothing is ever drawn black or missing.
+
+Surface maps (`maps`, at most half the base colour's side): the `NMO` map holds the normal's x and y in red and
+green (DirectX style, green down: flipped here to glTF's +Y up, checked on the game's maps), metalness in blue and
+ambient occlusion in alpha; a `BCR` map's alpha is roughness. So:
+
+- `MatPBRBasic` and its kin: `normal` from `NMOMap` (glTF `normalTexture`, `NormalPower` its scale, 0: none) and
+  `mr` (glTF metal/roughness: red the occlusion, green `BCRMap` alpha x `RoughnessScale`, blue `NMOMap` blue x
+  `MetalnessScale`), on the base colour's UVs; glass carries none.
+- `MatPBRMulti`: `normal` from `GlobalNMOMap`; `mr` green and blue laid by the same mask weights as the colour from
+  each layer's roughness (`BCR_n` alpha's mean x `Roughness_n`) and metalness (`NMO_n` blue's mean x
+  `Metalness_n`), red full (the global occlusion is in the colour already). Detail normals are left out.
 """
 
 from __future__ import annotations
@@ -78,6 +89,10 @@ class Material:
     uv_scale: tuple = (1.0, 1.0)
     uv_offset: tuple = (0.0, 0.0)
     note: str = ""
+    normal: np.ndarray | None = field(default=None, repr=False)  # glTF normal map RGB uint8 (None: none)
+    normal_scale: float = 1.0
+    mr: np.ndarray | None = field(default=None, repr=False)  # glTF metal/roughness RGB uint8: R ao, G rough, B metal
+    occlusion: bool = False  # the `mr` image's red is ambient occlusion
 
 
 def _floats(v: list[str], n: int, default) -> tuple:
@@ -124,11 +139,13 @@ class _Emat:
 class Materials:
     """Resolves `.emat` paths to `Material`s through a file system, caching materials and decoded maps.
 
-    `largest`: the longest side of an image written (1024 for model packs, 512 for level objects)."""
+    `largest`: the longest side of an image written (1024 for model packs, 512 for level objects); `maps`: the
+    longest side of the normal and metal/roughness images (half `largest` by default, 0: none)."""
 
-    def __init__(self, fs, largest: int = 1024) -> None:
+    def __init__(self, fs, largest: int = 1024, maps: int | None = None) -> None:
         self.fs = fs
         self.largest = largest
+        self.maps = largest // 2 if maps is None else maps
         self._emat: dict[str, _Emat | None] = {}
         self._mat: dict[str, Material] = {}
         self._tex: dict[tuple, np.ndarray | None] = {}
@@ -271,6 +288,24 @@ class Materials:
         m.image = img
         if img is None:
             m.colour = (*linear_to_srgb(np.array(tint[:3])).tolist(), 1.0)
+        elif self.maps:
+            self._basic_maps(e, m, bcr)
+
+    def _basic_maps(self, e: _Emat, m: Material, bcr: np.ndarray | None) -> None:
+        nmo = self.texture(e.s("NMOMap"), self.maps) if e.s("NMOMap") else None
+        power = e.f("NormalPower", 1.0)
+        if nmo is not None and power > 0:
+            m.normal, m.normal_scale = normal_from_nmo(nmo), float(np.clip(power, 0.0, 2.0))
+        if nmo is None and bcr is None:
+            return
+        shape = nmo.shape[:2] if nmo is not None else _resize(bcr, self.maps).shape[:2]
+        rs, ms = e.f("RoughnessScale", 1.0), e.f("MetalnessScale", 1.0)
+        rough = (_resize(bcr, max(shape), shape)[..., 3].astype(np.float32) / 255 * rs if bcr is not None
+                 else np.full(shape, rs, np.float32))
+        metal = (nmo[..., 2].astype(np.float32) / 255 * ms if nmo is not None else np.zeros(shape, np.float32))
+        ao = nmo[..., 3] if nmo is not None else np.full(shape, 255, np.uint8)
+        m.mr = mr_image(ao, rough, metal)
+        m.occlusion = nmo is not None
 
     def _decal(self, e: _Emat, m: Material) -> None:
         bcr_path, op = e.s("BCRMap"), e.s("OpacityMap")
@@ -306,7 +341,17 @@ class Materials:
                 c = c * srgb_to_linear(b[..., :3] / 255.0).reshape(-1, 3).mean(0)
             return c
 
+        def layer_surface(k: int) -> np.ndarray:
+            """(roughness, metalness) of layer k: its maps' means times its factors."""
+            b = self.texture(e.s(f"BCR_{k}"), 64) if e.s(f"BCR_{k}") else None
+            n = self.texture(e.s(f"NMO_{k}"), 64) if e.s(f"NMO_{k}") else None
+            rough = (float(b[..., 3].mean()) / 255 if b is not None else 1.0) * e.f(f"Roughness_{k}", 1.0)
+            metal = (float(n[..., 2].mean()) / 255 * e.f(f"Metalness_{k}", 1.0) if n is not None
+                     else e.f(f"Metalness_{k}", 0.0))
+            return np.array([np.clip(rough, 0.05, 1.0), np.clip(metal, 0.0, 1.0)], np.float32)
+
         out = np.broadcast_to(layer_colour(1), (*size, 3)).copy()
+        surf = np.broadcast_to(layer_surface(1), (*size, 2)).copy() if self.maps else None
         scale = {2: e.f("MaskRedScale", 1.0), 3: e.f("MaskGreenScale", 1.0), 4: e.f("MaskBlueScale", 1.0)}
         for k in (2, 3, 4):
             if e.f(f"Enabled_{k}", 0.0) < 0.5 or mask is None:
@@ -320,6 +365,8 @@ class Materials:
                     d = np.clip((d - 0.5 + e.f(f"MaskOffset_{k}", 0.0)) * sharp + 0.5, 0, 1)
                     w = w * d
             out += (layer_colour(k) - out) * w[..., None]
+            if surf is not None:
+                surf += (layer_surface(k) - surf) * w[..., None]
         ao_map, channel = (e.s("GlobalAOMap"), 0) if e.s("GlobalAOMap") else (e.s("GlobalNMOMap"), 3)
         ao = self.texture(ao_map, max(size)) if ao_map and mask is not None else None
         if ao is not None:
@@ -334,6 +381,13 @@ class Materials:
             m.colour = (*linear_to_srgb(out[0, 0]).tolist(), 1.0)
             return
         m.image = img
+        if surf is not None:
+            nmo = self.texture(e.s("GlobalNMOMap"), self.maps) if e.s("GlobalNMOMap") else None
+            power = e.f("NormalPower", 1.0)
+            if nmo is not None and power > 0:
+                m.normal, m.normal_scale = normal_from_nmo(nmo), float(np.clip(power, 0.0, 2.0))
+            small = _resize(np.ascontiguousarray(np.round(surf * 255).astype(np.uint8)[..., [0, 1, 0]]), self.maps)
+            m.mr = mr_image(np.full(small.shape[:2], 255, np.uint8), small[..., 0] / 255.0, small[..., 1] / 255.0)
 
     def _tiled(self, path: str, size: tuple, tiling: tuple, scale: float) -> np.ndarray | None:
         """A detail mask's red repeated over an image of `size`, `tiling * scale` times each way."""
@@ -345,6 +399,25 @@ class Materials:
         t = _resize(t, max(cell), cell)[..., 0].astype(np.float32) / 255.0
         ny, nx = -(-size[0] // cell[0]), -(-size[1] // cell[1])
         return np.tile(t, (ny, nx))[: size[0], : size[1]]
+
+
+def normal_from_nmo(nmo: np.ndarray) -> np.ndarray:
+    """An `NMO` map's normal (x red, y green pointing down as the game stores it) as a glTF normal map: RGB uint8,
+    +Y up (green flipped), z rebuilt."""
+    x = nmo[..., 0].astype(np.float32) / 127.5 - 1
+    y = 1 - nmo[..., 1].astype(np.float32) / 127.5
+    q = x * x + y * y
+    k = np.where(q > 1, 1 / np.sqrt(np.maximum(q, 1e-12)), 1.0)
+    x, y = x * k, y * k
+    z = np.sqrt(np.clip(1 - x * x - y * y, 0, 1))
+    return np.clip(np.round((np.stack([x, y, z], -1) + 1) * 127.5), 0, 255).astype(np.uint8)
+
+
+def mr_image(ao: np.ndarray, rough, metal) -> np.ndarray:
+    """The glTF metal/roughness image: red occlusion (bytes), green roughness and blue metalness (0..1)."""
+    g = np.round(np.clip(rough, 0.0, 1.0) * 255).astype(np.uint8)
+    b = np.round(np.clip(metal, 0.0, 1.0) * 255).astype(np.uint8)
+    return np.stack([np.asarray(ao, np.uint8), g, b], -1)
 
 
 def _resize(img: np.ndarray, largest: int, shape: tuple | None = None) -> np.ndarray:

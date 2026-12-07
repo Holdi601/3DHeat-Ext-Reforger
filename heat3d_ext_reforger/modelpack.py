@@ -26,6 +26,9 @@ nets, grilles and decals, BLEND for glass, `doubleSided` where the game draws bo
 glass, decal, light). The images are shared by the three levels; their longest side is at most 1024 px and a unit's
 images stay within IMAGE_BUDGET bytes (the largest are halved until they do). Simplified levels keep each face's
 material and take each new vertex's UV from the nearest source vertex of the same material.
+Unit format 3 adds, on lod0's materials only, the material's normal map (`normalTexture`) and metal/roughness
+image (`metallicRoughnessTexture`, red the occlusion where the game has it: then also `occlusionTexture`) on the
+base colour's UVs, at most 512 px, MAP_BUDGET bytes in all (JPEG q 90); lod1 and lod2 reference none.
 
 Catalogue: `catalog.json` (`{format: "3dheat-catalog", version: 1, game, gameBuild, source, items: [{id, kind,
 name, class, nation, key, model, numbers}]}`). `key` is the real-world name of the vehicle or weapon (like
@@ -58,8 +61,10 @@ VERT_CAP = 65000
 FAR_MIN = 600
 #: A unit file's images in all, encoded, at most about this many bytes.
 IMAGE_BUDGET = 3_000_000
-#: The unit file's format (asset extras `version`): 2 adds materials and textures.
-UNIT_FORMAT = 2
+#: The normal and metal/roughness images (lod0 only) in all, encoded, at most about this many bytes.
+MAP_BUDGET = 2_000_000
+#: The unit file's format (asset extras `version`): 2 adds materials and textures, 3 normal and metal/roughness maps.
+UNIT_FORMAT = 3
 
 
 def norm_key(s: str) -> str:
@@ -359,8 +364,8 @@ class _Bin:
         return len(self.views) - 1
 
 
-def encode_image(img: np.ndarray, alpha: bool, largest: int) -> bytes:
-    """An image as JPEG (quality 85) or, when its alpha is used, PNG; longest side at most `largest`."""
+def encode_image(img: np.ndarray, alpha: bool, largest: int, quality: int = 85) -> bytes:
+    """An image as JPEG (`quality`, 85) or, when its alpha is used, PNG; longest side at most `largest`."""
     import io
 
     from PIL import Image
@@ -373,7 +378,7 @@ def encode_image(img: np.ndarray, alpha: bool, largest: int) -> bytes:
     if alpha:
         im.save(buf, "PNG", optimize=True)
     else:
-        im.convert("RGB").save(buf, "JPEG", quality=85, optimize=True)
+        im.convert("RGB").save(buf, "JPEG", quality=quality, optimize=True)
     return buf.getvalue()
 
 
@@ -384,18 +389,34 @@ class _Looks:
         self.mats = mats
         self.largest = largest
         self.budget = budget
-        self.index: dict[int, int] = {}  # material id -> glTF material
+        self.index: dict[tuple, int] = {}  # (material id, with maps) -> glTF material
         self.materials: list[dict] = []
         self.images: list[tuple] = []  # (material id, alpha), one per distinct image
         self.same: dict[bytes, int] = {}  # an image's content hash -> its index: materials that share one image share it
+        self.maps: list[np.ndarray] = []  # normal and metal/roughness images, numbered after the base images
+        self.same_map: dict[bytes, int] = {}
+        self.refs: list[tuple[dict, int]] = []  # texture references to map images
 
-    def material(self, mid: int):
-        """(glTF material index or None, COLOR_0 bytes, textured)."""
+    def _map(self, img: np.ndarray, **extra) -> dict:
+        h = hashlib.blake2b(img.tobytes(), digest_size=16)
+        h.update(repr(img.shape).encode())
+        k = self.same_map.setdefault(h.digest(), len(self.maps))
+        if k == len(self.maps):
+            self.maps.append(img)
+        ref = {"index": 0, **extra}
+        self.refs.append((ref, k))
+        return ref
+
+    def material(self, mid: int, maps: bool = False):
+        """(glTF material index or None, COLOR_0 bytes, textured); `maps`: with the material's normal and
+        metal/roughness images (lod0; the coarser levels draw with their vertex normals)."""
         if self.mats is None or mid < 0:
             return None, (128, 128, 120, 255), False
         m = self.mats.by_id(int(mid))
         col = tuple(int(round(float(x) * 255)) for x in m.colour[:3]) + (255,)
-        if mid not in self.index:
+        maps = bool(maps and m.image is not None and (m.normal is not None or m.mr is not None))
+        key = (int(mid), maps)
+        if key not in self.index:
             pbr: dict = {"metallicFactor": 0.0, "roughnessFactor": 1.0}
             alpha = float(m.alpha) if m.kind == "blend" else 1.0
             if m.image is not None:
@@ -418,14 +439,21 @@ class _Looks:
                 g["doubleSided"] = True
             if m.extra:
                 g["extras"] = {"kind": m.extra}
+            if maps and m.normal is not None:
+                g["normalTexture"] = self._map(m.normal, texCoord=0, scale=round(float(m.normal_scale), 3))
+            if maps and m.mr is not None:
+                pbr["metallicRoughnessTexture"] = self._map(m.mr)
+                pbr["metallicFactor"] = 1.0
+                if m.occlusion:
+                    g["occlusionTexture"] = self._map(m.mr)
             self.materials.append(g)
-            self.index[mid] = len(self.materials) - 1
-        return self.index[mid], col, m.image is not None
+            self.index[key] = len(self.materials) - 1
+        return self.index[key], col, m.image is not None
 
     def write(self, b: "_Bin") -> dict:
         """The images into the buffer, halving the largest until the set fits the budget; the glTF arrays."""
         if not self.images:
-            return {}
+            return {}  # maps go with a base colour image only
         side = {k: min(self.largest, max(self.mats.by_id(mid).image.shape[:2])) for k, (mid, _a) in enumerate(self.images)}
         enc = {k: encode_image(self.mats.by_id(mid).image, a, side[k]) for k, (mid, a) in enumerate(self.images)}
         while sum(len(x) for x in enc.values()) > self.budget:
@@ -438,12 +466,29 @@ class _Looks:
         images = []
         for k, (mid, a) in enumerate(self.images):
             images.append({"bufferView": b.image(enc[k]), "mimeType": "image/png" if a else "image/jpeg"})
+        menc = self._encode_maps()
+        for ref, j in self.refs:
+            ref["index"] = len(images) + j
+        for data in menc:
+            images.append({"bufferView": b.image(data), "mimeType": "image/jpeg"})
         return {
             "images": images,
             "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}],
             "textures": [{"sampler": 0, "source": k} for k in range(len(images))],
-            "imageBytes": sum(len(x) for x in enc.values()),
+            "imageBytes": sum(len(x) for x in enc.values()) + sum(len(x) for x in menc),
         }
+
+    def _encode_maps(self) -> list[bytes]:
+        """The map images (JPEG q 90), the largest halved until they fit MAP_BUDGET."""
+        side = [max(m.shape[:2]) for m in self.maps]
+        enc = [encode_image(m, False, side[k], 90) for k, m in enumerate(self.maps)]
+        while enc and sum(len(x) for x in enc) > MAP_BUDGET:
+            k = max(range(len(enc)), key=lambda i: (side[i], len(enc[i])))
+            if side[k] <= 64:
+                break
+            side[k] //= 2
+            enc[k] = encode_image(self.maps[k], False, side[k], 90)
+        return enc
 
 
 def part_extras(part: str, pivots: dict, axes: dict | None = None) -> dict | None:
@@ -471,23 +516,23 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
     looks = _Looks(mats)
 
-    def textured_mesh(t) -> dict:
+    def textured_mesh(t, maps: bool) -> dict:
         v, f, uv, fm = full(t)
         prims = []
         for mid in sorted(np.unique(fm).tolist(), key=lambda i: -int((fm == i).sum())):
             sel = f[fm == mid]
             used, inv = np.unique(sel, return_inverse=True)
-            gi, col, textured = looks.material(int(mid))
+            gi, col, textured = looks.material(int(mid), maps)
             p = b.primitive(np.asarray(v)[used], inv.reshape(-1, 3), np.asarray(uv)[used] if textured else None, col)
             if gi is not None:
                 p["material"] = gi
             prims.append(p)
         return {"primitives": prims}
 
-    def node(name: str, parent: int, v=None, f=None, extras=None, item=None) -> int:
+    def node(name: str, parent: int, v=None, f=None, extras=None, item=None, maps: bool = False) -> int:
         n: dict = {"name": name}
         if item is not None and len(item[1]):
-            meshes.append(textured_mesh(item))
+            meshes.append(textured_mesh(item, maps))
             n["mesh"] = len(meshes) - 1
         elif v is not None and len(f):
             meshes.append(b.mesh(v, f))
@@ -504,7 +549,7 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
         for part in sorted(parts, key=part_rank):
             if not len(parts[part][1]):
                 continue
-            node(part, li, extras=part_extras(chunk_of.get(part, part), pivots, axes), item=parts[part])
+            node(part, li, extras=part_extras(chunk_of.get(part, part), pivots, axes), item=parts[part], maps=k == 0)
     if dm:
         di = node("dm", 0)
         for name, v, f, ex in dm:

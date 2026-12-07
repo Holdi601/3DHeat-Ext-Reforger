@@ -8,8 +8,8 @@ import pytest
 
 from heat3d_ext_reforger.enfusion import read_edds
 from heat3d_ext_reforger.levelobjects import ObjectModels, write_level
-from heat3d_ext_reforger.materials import Materials
-from heat3d_ext_reforger.modelpack import IMAGE_BUDGET, Pack, write_unit_glb
+from heat3d_ext_reforger.materials import Materials, mr_image, normal_from_nmo
+from heat3d_ext_reforger.modelpack import IMAGE_BUDGET, MAP_BUDGET, Pack, write_unit_glb
 from heat3d_ext_reforger.vehicles import Builder, merged_parts
 from heat3d_ext_reforger.xob import Xob
 
@@ -149,14 +149,15 @@ def test_unit_file_has_textured_primitives(fs, tmp_path):
     pack.add("V", parts, "ground", "car", mats=b.mats)
     raw = (tmp_path / "v.glb").read_bytes()
     js = json.loads(raw[20 : 20 + struct.unpack_from("<I", raw, 12)[0]])
-    assert js["asset"]["extras"]["version"] == 2
+    assert js["asset"]["extras"]["version"] == 3
     prims = [p for m in js["meshes"] for p in m["primitives"]]
     assert all({"POSITION", "COLOR_0", "TEXCOORD_0"} <= set(p["attributes"]) for p in prims)
     mat = js["materials"][prims[0]["material"]]
     assert mat["alphaMode"] == "MASK" and "baseColorTexture" in mat["pbrMetallicRoughness"]
     assert js["images"][0]["mimeType"] == "image/png"  # alpha used
-    # the same image for every level
-    assert len(js["images"]) == 1
+    # the same base image for every level; lod0 adds the metal/roughness image (the BCR map's alpha)
+    assert len(js["images"]) == 2 and js["images"][1]["mimeType"] == "image/jpeg"
+    assert {m["pbrMetallicRoughness"]["baseColorTexture"]["index"] for m in js["materials"]} == {0}
 
 
 def test_image_budget_halves_the_largest(fs, tmp_path):
@@ -218,6 +219,110 @@ def test_materials_with_the_same_image_share_it(fs, tmp_path):
     write_unit_glb(tmp_path / "u.glb", [{"hull": item}, {"hull": item}], {}, {}, {}, mats=mats)
     raw = (tmp_path / "u.glb").read_bytes()
     js = json.loads(raw[20 : 20 + struct.unpack_from("<I", raw, 12)[0]])
-    assert len(js["materials"]) == 2 and len(js["images"]) == 1  # two materials (one double-sided), one image
+    # two materials (one double-sided) with maps on lod0 and without on lod1; one base image, one metal/roughness
+    assert len(js["materials"]) == 4 and len(js["images"]) == 2
     texs = {m["pbrMetallicRoughness"]["baseColorTexture"]["index"] for m in js["materials"]}
     assert texs == {0}
+
+
+# ---- normal and metal/roughness maps -------------------------------------------------------------------------------
+def test_nmo_normal_green_flipped_and_mr_channels():
+    nmo = solid(2, 2, (128, 40, 200, 90))  # green down as the game stores it
+    n = normal_from_nmo(nmo).astype(np.float32) / 127.5 - 1
+    assert n[0, 0, 0] == pytest.approx(0.0, abs=0.01) and n[0, 0, 1] == pytest.approx(1 - 40 / 127.5, abs=0.01)
+    assert np.linalg.norm(n[0, 0]) == pytest.approx(1.0, abs=0.02)
+    mr = mr_image(np.full((2, 2), 90, np.uint8), np.full((2, 2), 0.5), np.full((2, 2), 2.0))
+    assert mr[0, 0].tolist() == [90, 128, 255]
+
+
+NMO_BASIC = """MatPBRBasic {
+ BCRMap "{0000000000000011}bcr.edds"
+ NMOMap "{0000000000000040}nmo.edds"
+ RoughnessScale 1.5
+ MetalnessScale 0.5
+ NormalPower 0.7
+}"""
+NMO_MULTI = """MatPBRMulti {
+ UVSrcGlobalMaps "UV set 2"
+ MaskMap "{0000000000000014}mask.edds"
+ GlobalNMOMap "{0000000000000040}nmo.edds"
+ Color_1 0.05 0.05 0.05 1
+ BCR_1 "{0000000000000011}bcr.edds"
+ Roughness_1 0.5
+ Enabled_4 1
+ Color_4 1 0 0 1
+ NMO_4 "{0000000000000040}nmo.edds"
+ Roughness_4 0.2
+ Metalness_4 1
+}"""
+
+
+def _maps_fs(fs):
+    fs["nmo.edds"] = make_edds([solid(4, 4, (128, 40, 200, 90))])
+    fs["nmobasic.emat"] = NMO_BASIC.encode()
+    fs["flat.emat"] = NMO_BASIC.replace("NormalPower 0.7", "NormalPower 0").encode()
+    fs["nmomulti.emat"] = NMO_MULTI.encode()
+    return fs
+
+
+def test_basic_maps_from_bcr_alpha_and_nmo(fs):
+    mats = Materials(_maps_fs(fs))
+    m = mats.get("nmobasic.emat")
+    assert m.normal is not None and m.normal_scale == pytest.approx(0.7) and m.occlusion
+    r, g, b = (int(x) for x in m.mr[0, 0])
+    assert r == 90 and abs(g - round(128 / 255 * 1.5 * 255)) <= 1 and abs(b - round(200 / 255 * 0.5 * 255)) <= 1
+    assert mats.get("flat.emat").normal is None and mats.get("flat.emat").mr is not None  # NormalPower 0: no normal
+    assert Materials(fs, maps=0).get("nmobasic.emat").mr is None  # maps off
+
+
+def test_multi_maps_follow_the_mask(fs):
+    m = Materials(_maps_fs(fs)).get("nmomulti.emat")
+    assert m.normal is not None and not m.occlusion  # the global occlusion is in the colour already
+    left, right = m.mr[0, 0], m.mr[0, -1]
+    assert left[0] == right[0] == 255
+    assert abs(int(left[1]) - round(128 / 255 * 0.5 * 255)) <= 2 and left[2] == 0  # layer 1: BCR alpha x 0.5
+    assert abs(int(right[1]) - round(0.2 * 255)) <= 2 and abs(int(right[2]) - 200) <= 2  # layer 4: metal from its NMO
+
+
+def test_unit_file_maps_on_lod0_only(fs, tmp_path):
+    mats = Materials(_maps_fs(fs))
+    ids = [mats.id("nmobasic.emat")]
+    item = (np.array(CUBE, float), np.array(TET), np.zeros((4, 2), np.float32), np.array(ids * 4))
+    write_unit_glb(tmp_path / "u.glb", [{"hull": item}, {"hull": item}, {"hull": item}], {}, {}, {}, mats=mats)
+    raw = (tmp_path / "u.glb").read_bytes()
+    js = json.loads(raw[20 : 20 + struct.unpack_from("<I", raw, 12)[0]])
+    lods = {n["name"]: n for n in js["nodes"] if n["name"].startswith("lod")}
+
+    def mat_of(lod):
+        part = js["nodes"][lods[lod]["children"][0]]
+        return js["materials"][js["meshes"][part["mesh"]]["primitives"][0]["material"]]
+
+    near = mat_of("lod0")
+    assert near["normalTexture"]["index"] == 1 and near["normalTexture"]["scale"] == pytest.approx(0.7)
+    assert near["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"] == 2 and near["occlusionTexture"]["index"] == 2
+    assert near["pbrMetallicRoughness"]["baseColorTexture"]["index"] == 0
+    for lod in ("lod1", "lod2"):
+        far = mat_of(lod)
+        assert "normalTexture" not in far and "metallicRoughnessTexture" not in far["pbrMetallicRoughness"]
+    assert len(js["images"]) == 3 and js["nodes"][0]["extras"]["imageBytes"] <= IMAGE_BUDGET + MAP_BUDGET
+
+
+def test_level_materials_carry_maps(fs, tmp_path):
+    fs = _vehicle_fs(_maps_fs(fs))
+    fs["Assets/Body.xob"] = make_xob([("Scene_Root", -1, (0, 0, 0))], TET, CUBE,
+                                     uvs=[np.array([[0, 0], [1, 0], [0, 1], [1, 1]], float)],
+                                     material=("nmo", "{0000000000000041}nmobasic.emat"))
+    models = ObjectModels(fs, Materials(fs, 512))
+    placed = [_Placed("Assets/Body.xob", (10, 0, 5)), _Placed("Assets/Body.xob", (20, 1, 5))]
+    gv = np.array([[0, 0, 0], [30, 0, 0], [0, 0, 30], [30, 0, 30]], np.float32)
+    gf = np.array([[0, 2, 1], [1, 2, 3]])
+    guv = np.array([[0, 0], [1, 0], [0, 1], [1, 1]], np.float32)
+    stats = write_level(tmp_path / "l.glb", "Test", (gv, gf, guv, solid(8, 8, (90, 120, 60, 255))[..., :3]), None,
+                        placed, models, None)
+    assert stats["mapBytes"] > 0
+    raw = (tmp_path / "l.glb").read_bytes()
+    js = json.loads(raw[20 : 20 + struct.unpack_from("<I", raw, 12)[0]])
+    m = next(m for m in js["materials"] if "normalTexture" in m)
+    refs = [m["normalTexture"]["index"], m["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"],
+            m["pbrMetallicRoughness"]["baseColorTexture"]["index"]]
+    assert len(set(refs)) == 3 and all(0 <= i < len(js["textures"]) for i in refs)

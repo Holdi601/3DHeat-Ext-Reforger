@@ -22,7 +22,8 @@ from . import __version__
 PROG = "heat3d-reforger-maps"
 GAME = "arma-reforger"
 #: Bumped whenever a level written by an older version should be written again (`status` calls it outdated).
-LEVEL_FORMAT = 3  # 2: levels with layouts and a manifest entry; 3: placed models in their materials and textures
+LEVEL_FORMAT = 4  # 2: levels with layouts and a manifest entry; 3: placed models in their materials and textures;
+# 4: their normal and metal/roughness maps
 #: The real names of the maps whose world folder has a working name.
 MAP_NAMES = {"eden": "Everon", "arland": "Arland", "cain": "Kolguyev"}
 

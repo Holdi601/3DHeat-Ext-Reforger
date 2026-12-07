@@ -105,6 +105,6 @@ options:
 
 `ground:<world>` (the terrain, with its colour map), `water:<world>` (the sea, at height zero) and `structure:<model>` (one node per placed model, sharing its model's mesh, in the game's materials; trees and vegetation only with `--trees`; with `--boxes`, or for a model that does not read, a box in `structure:<world>`), where `<world>` is the last part of the world's name as `worlds` prints it.
 
-`asset.generator`: `heat3d-reforger-maps`; with `--boxes`, `heat3d_gamefiles` (the glTF writer of 3DHeat GameFiles). `asset.extras.format`: the level format (3 since 0.9.0, textured models).
+`asset.generator`: `heat3d-reforger-maps`; with `--boxes`, `heat3d_gamefiles` (the glTF writer of 3DHeat GameFiles). `asset.extras.format`: the level format (3 since 0.9.0, textured models; 4 since 0.10.0, with normal and metal/roughness maps).
 
 `enfusion-worlds` and `enfusion-world` are the same verbs as `worlds` and `world`, under the names 3DHeat GameFiles gave them.

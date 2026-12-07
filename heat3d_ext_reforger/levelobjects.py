@@ -16,13 +16,15 @@ however often it is drawn: JPEG, or PNG where its alpha cuts it out (foliage, fe
 BLEND; a surface drawn in the terrain's own textures (`MatTerrainObject`) in the ground's mean colour. Every
 primitive carries COLOR_0, the material's colour (sRGB bytes), and TEXCOORD_0 when it has an image
 (repeating: a wall's UVs may run past 0..1). A material's `baseColorFactor` stays white (but for glass's alpha):
-glTF multiplies it with COLOR_0.
+glTF multiplies it with COLOR_0. A textured material also carries its normal map and metal/roughness image
+(`materials.py`; at most 256 px, identical images once, MAP_BUDGET bytes in all, then none).
 
 The ground keeps its colour map (POSITION, NORMAL, TEXCOORD_0 and one JPEG, clamped), the sea its flat colour.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import struct
@@ -42,6 +44,8 @@ BIG = 8.0
 LEVEL_TRIS = 12_000_000
 MIN_SCALE = 1 / 16
 IMAGE_SIDE = 512
+#: The placed models' normal and metal/roughness images in all, encoded, at most about this many bytes.
+MAP_BUDGET = 50_000_000
 VEGETATION = re.compile(r"^assets/vegetation/", re.I)
 
 
@@ -213,7 +217,8 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
     textures: list[dict] = []
     samplers = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497},
                 {"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
-    stats = {"objects": 0, "boxes": 0, "models": 0, "materials": 0, "images": 0, "imageBytes": 0, "triangles": 0}
+    stats = {"objects": 0, "boxes": 0, "models": 0, "materials": 0, "images": 0, "imageBytes": 0, "triangles": 0,
+             "mapBytes": 0}
 
     def image(data: bytes, mime: str, sampler: int) -> int:
         images.append({"bufferView": g.view(data), "mimeType": mime})
@@ -245,6 +250,19 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
         nodes.append({"name": f"water:{name}", "mesh": len(meshes) - 1})
     # materials of the placed models, made as they are drawn
     gl_mat: dict[int, tuple] = {}
+    map_of: dict[bytes, int] = {}
+
+    def map_image(img: np.ndarray) -> int | None:
+        h = hashlib.blake2b(img.tobytes(), digest_size=16)
+        h.update(repr(img.shape).encode())
+        k = h.digest()
+        if k not in map_of:
+            if stats["mapBytes"] > MAP_BUDGET:
+                return None
+            data = encode_image(img, False, max(img.shape[:2]), 90)
+            stats["mapBytes"] += len(data)
+            map_of[k] = image(data, "image/jpeg", 0)
+        return map_of[k]
 
     def material(mid: int) -> tuple:
         if mid not in gl_mat:
@@ -267,6 +285,16 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
                 d["doubleSided"] = True
             if m.extra:
                 d["extras"] = {"kind": m.extra}
+            if m.image is not None and m.normal is not None:
+                t = map_image(m.normal)
+                if t is not None:
+                    d["normalTexture"] = {"index": t, "texCoord": 0, "scale": round(float(m.normal_scale), 3)}
+            if m.image is not None and m.mr is not None:
+                t = map_image(m.mr)
+                if t is not None:
+                    pbr["metallicRoughnessTexture"], pbr["metallicFactor"] = {"index": t}, 1.0
+                    if m.occlusion:
+                        d["occlusionTexture"] = {"index": t}
             materials.append(d)
             stats["materials"] += 1
             col = gcol if m.extra == "terrain" else _colour_bytes(m.colour)

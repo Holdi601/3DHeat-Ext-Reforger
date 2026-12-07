@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0
+
+- Normal and metal/roughness maps (glTF `normalTexture`, `metallicRoughnessTexture`, `occlusionTexture`) from the
+  game's materials: the `NMO` map's red and green are the normal (green flipped: the game stores it pointing down),
+  its blue metalness and its alpha occlusion; a `BCR` map's alpha is roughness, times `RoughnessScale`, metalness
+  times `MetalnessScale`, `NormalPower` the normal's scale. Layered paint (`MatPBRMulti`): the global `NMO` map's
+  normal, and each layer's roughness (`BCR_n` alpha x `Roughness_n`) and metalness (`NMO_n` blue x `Metalness_n`)
+  laid by the same mask as its colour; its occlusion stays baked in the colour. Detail normals are left out.
+- `models` (unit format 3): the maps on the finest level only, at most 512 px, about 2 MB a vehicle (JPEG q 90);
+  the two coarser levels reference none.
+- `world` (level format 4): textured materials carry their maps, at most 256 px, identical images once, about
+  50 MB per map; `all` and `extract --outdated` redo the maps.
+
 ## 0.9.0
 
 - `models`: vehicles in their own textures. Each part has one primitive per game material, with its UVs (`TEXCOORD_0`)

@@ -87,7 +87,11 @@ within a triangle budget: about 6,000 for buildings, 1,200 for smaller objects, 
 place it stands shares that mesh (the node's matrix places, turns and scales it). Its materials are the game's:
 one base-colour image each, at most 512 px (JPEG, PNG where its alpha cuts leaves, fences or decals out), glass
 see-through, the layered paint of vehicles and props baked into one image, surfaces that take the terrain's own
-textures in the ground's mean colour; every primitive carries its colour as `COLOR_0`. A whole map keeps its placed
+textures in the ground's mean colour; every primitive carries its colour as `COLOR_0`. Textured materials also carry
+the game's normal map (`normalTexture`, from the `NMO` map, green flipped to glTF's +Y up) and a metal/roughness
+image (`metallicRoughnessTexture`: roughness from the `BCR` map's alpha, metalness and occlusion from the `NMO`
+map; for layered paint each layer's roughness and metalness laid by its mask), at most 256 px, identical images
+once, about 50 MB per map at most (since 0.10.0, level format 4). A whole map keeps its placed
 models to about 12 million triangles: the budgets halve together until they fit, and on the largest maps the
 smallest models are left out after that (the `left out` line says how many and how small). A model that does not
 read is drawn as its box (`structure:<world>`). Coordinates are the game's own: x east, y up,
