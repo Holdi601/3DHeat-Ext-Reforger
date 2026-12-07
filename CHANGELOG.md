@@ -14,6 +14,10 @@
   50 MB per map; `all` and `extract --outdated` redo the maps.
 - The app's `status` calls maps and the model pack written before 0.10.0 outdated (its output version was still
   0.4.0), so the normal extract writes them again in level format 4 and unit format 3.
+- `world`: placed models stand at their true height. A prefab writes its flags as two hex words
+  (`Flags 0x80403 0`), which were not read, and a height counts from the ground only with flag bit 19 (bit 51 clear):
+  about 5,800 of Arland's rocks, embankments, runway decals and props floated at twice their height (dark clusters
+  over the woods and the airfield); now 98 % stand within 3 m of the ground.
 
 ## 0.9.0
 

@@ -296,7 +296,7 @@ def world_bytes() -> bytes:
         + w.n("ID") + b"\x0c" + struct.pack("<H", 2) + b"ab"
         + w.n("Enabled") + b"\x0b\x01"
         + w.n("Priority") + b"\x01" + struct.pack("<i", 7)
-        + w.n("Flags") + b"\x02" + struct.pack("<q", 0)
+        + w.n("Flags") + b"\x02" + struct.pack("<q", 1 << 19)
         + w.n("LineColor") + b"\x09" + struct.pack("<4f", 1, 0, 0, 1)
         + w.block(child),
         name="house",
@@ -339,6 +339,10 @@ class TestResources:
         prefab = Prefabs(fs).get("Prefabs/Child.et")
         assert prefab.model == "Assets/M.xob" and prefab.flags == 1 << 51
 
+    def test_a_prefab_writes_its_flags_as_two_words(self):
+        fs = _Files({"Prefabs/Rock.et": b'GenericEntity {\n ID "1"\n Flags 0x10503 0x80000\n}\n'})
+        assert Prefabs(fs).get("Prefabs/Rock.et").flags == 0x10503 | (0x80000 << 32)
+
     def test_a_model_keeps_its_box(self):
         low, high = xob_bounds(xob((-1, 0, -2), (1, 3, 2)))
         assert low.tolist() == [-1, 0, -2] and high.tolist() == [1, 3, 2]
@@ -356,7 +360,7 @@ class TestResources:
 def install(tmp_path: Path) -> Path:
     files = terrain_files()
     files["worlds/Isle/Isle.ent"] = world_bytes()
-    files["Prefabs/House.et"] = b'SCR_DestructibleBuildingEntity {\n Flags 0\n components {\n  MeshObject "{AAAAAAAAAAAAAAAA}" {\n   Object "{BBBBBBBBBBBBBBBB}Assets/House.xob"\n  }\n }\n}\n'
+    files["Prefabs/House.et"] = b'SCR_DestructibleBuildingEntity {\n Flags 0x80403 0\n components {\n  MeshObject "{AAAAAAAAAAAAAAAA}" {\n   Object "{BBBBBBBBBBBBBBBB}Assets/House.xob"\n  }\n }\n}\n'
     files["Prefabs/Tree.et"] = b'Tree {\n components {\n  MeshObject "{AAAAAAAAAAAAAAAA}" {\n   Object "{BBBBBBBBBBBBBBBB}Assets/Vegetation/T.xob"\n  }\n }\n}\n'
     files["Assets/House.xob"] = xob((-2.0, 0.0, -1.0), (2.0, 3.0, 1.0))
     files["Assets/Vegetation/T.xob"] = xob((-1.0, 0.0, -1.0), (1.0, 8.0, 1.0))
@@ -392,11 +396,21 @@ class TestExport:
         world = read_world(fs.read(world_file(fs, "Isle")))
         placed = place_structures(world, terrain, fs, resource_paths(root))
         (house,) = placed
-        # No absolute flag: y 0.5 is above the ground at (3, 4); the box's floor is there.
+        # Relative flag (bit 19), no absolute one: y 0.5 is above the ground at (3, 4); the box's floor is there.
         assert house.corners[:, 1].min() == pytest.approx(ground(3.0, 4.0) + 0.5, abs=1e-4)
         # Turned a quarter: its 4 m length now runs north-south.
         extent = house.corners.max(0) - house.corners.min(0)
         assert extent[2] == pytest.approx(4.0) and extent[0] == pytest.approx(2.0)
+
+    @pytest.mark.parametrize("flags", [0, 0x403, (1 << 51) | (1 << 19)])
+    def test_without_the_relative_flag_a_height_is_above_sea_level(self, tmp_path, flags):
+        root = install(tmp_path)
+        fs = FileSystem.of_install(root)
+        terrain = read_terrain(fs, "worlds/Isle/Terrain/Terrain.terr")
+        world = read_world(fs.read(world_file(fs, "Isle")))
+        world.entities[2].props["Flags"] = flags
+        (house,) = place_structures(world, terrain, fs, resource_paths(root))
+        assert house.corners[:, 1].min() == pytest.approx(0.5, abs=1e-4)
 
 
 # --------------------------------------------------------------------------
@@ -435,3 +449,12 @@ class TestTheInstalledGame:
         p = np.array(absolute)
         off = p[:, 1] - terrain.height_at(p[:, 0], p[:, 2])
         assert np.median(np.abs(off)) < 0.1
+
+    def test_placed_models_stand_on_the_ground_not_above_it(self, smallest):
+        fs, world, terr = smallest
+        terrain = read_terrain(fs, terr)
+        parsed = read_world(fs.read(world_file(fs, world)))
+        placed = place_structures(parsed, terrain, fs, resource_paths(INSTALL), trees=True)
+        at = np.array([p.at for p in placed])
+        above = at[:, 1] - terrain.height_at(at[:, 0], at[:, 2])
+        assert len(placed) > 1000 and np.mean(above > 8.0) < 0.01

@@ -30,10 +30,14 @@ through each addon's `resourceDatabase.rdb`; a prefab (`.et`, text) names its
 model through `MeshObject { Object ... }` or inherits it from its parent
 prefab.
 
-A position is metres, Y up, the world's own frame. Its height is above sea
-level when the entity's flags (its own, or else its prefab's) have bit 51
-set, and otherwise above the ground under it: buildings, which carry no flag,
-sit a median 0.14 m above the terrain read that way.
+A position is metres, Y up, the world's own frame. Its height is above the
+ground under it when the entity's flags (its own, or else its prefab's) have
+bit 19 set and bit 51 clear, and otherwise above sea level. A prefab writes
+its flags as two words, low and high (`Flags 0x80403 0`). Checked on Arland's
+169,000 placed models: buildings (bit 19) sit a median 0.14 m above the
+terrain read that way, and props, decals and rocks without bit 19 (or with
+bit 51) stand on it at their own height: 98 % within 3 m, most of the rest
+rocks sunk deeper into it.
 
 **Structures are the models themselves** (`levelobjects.py`): each placed
 model read once at one of its own levels of detail, in its materials and
@@ -70,6 +74,8 @@ from heat3d_gamefiles import levelshome
 from .enfusion import EnfusionError, FileSystem, find_install, read_edds
 
 _ABSOLUTE_Y = 1 << 51
+#: Flag bit: the entity's height is measured from the ground under it (unless _ABSOLUTE_Y is set too).
+_RELATIVE_Y = 1 << 19
 
 
 # --------------------------------------------------------------------------
@@ -382,7 +388,13 @@ def parse_rdb(data: bytes) -> dict[str, str]:
 
 _PARENT = re.compile(r'^\s*\w+\s*:\s*"\{[0-9A-Fa-f]{16}\}([^"]+)"')
 _MODEL = re.compile(r'MeshObject\s+"\{[0-9A-Fa-f]{16}\}"\s*\{\s*Object\s+"\{[0-9A-Fa-f]{16}\}([^"]+\.xob)"', re.S)
-_FLAGS = re.compile(r"^ Flags (\d+)\s*$", re.M)
+_FLAGS = re.compile(r"^ Flags ((?:0x[0-9A-Fa-f]+|\d+)(?:[ \t]+(?:0x[0-9A-Fa-f]+|\d+))?)\s*$", re.M)
+
+
+def _flag_words(text: str) -> int:
+    """A prefab's `Flags`: one number, or two words (low, high) in decimal or hex."""
+    words = [int(w, 0) for w in text.split()]
+    return words[0] | (words[1] << 32 if len(words) > 1 else 0)
 
 
 @dataclass
@@ -409,7 +421,7 @@ class Prefabs:
             return self._cache[key]
         model = _MODEL.search(text)
         flags = _FLAGS.search(text)
-        found = Prefab(model.group(1) if model else None, int(flags.group(1)) if flags else None)
+        found = Prefab(model.group(1) if model else None, _flag_words(flags.group(1)) if flags else None)
         parent = _PARENT.match(text)
         if parent and depth < 16 and (found.model is None or found.flags is None):
             above = self.get(parent.group(1), depth + 1)
@@ -525,7 +537,7 @@ def place_structures(
             continue
         x, y, z = coords
         flags = entity.props.get("Flags", prefab.flags) or 0
-        if not flags & _ABSOLUTE_Y:
+        if flags & _RELATIVE_Y and not flags & _ABSOLUTE_Y:
             y += float(terrain.height_at(x, z))
         corners = np.array([[a, b, c] for a in (low[0], high[0]) for b in (low[1], high[1]) for c in (low[2], high[2])])
         rot = rotation(entity.props.get("angles", (0.0, 0.0, 0.0)))
