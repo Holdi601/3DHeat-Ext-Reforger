@@ -12,6 +12,8 @@
   the two coarser levels reference none.
 - `world` (level format 4): textured materials carry their maps, at most 256 px, identical images once, about
   50 MB per map; `all` and `extract --outdated` redo the maps.
+- The app's `status` calls maps and the model pack written before 0.10.0 outdated (its output version was still
+  0.4.0), so the normal extract writes them again in level format 4 and unit format 3.
 
 ## 0.9.0
 

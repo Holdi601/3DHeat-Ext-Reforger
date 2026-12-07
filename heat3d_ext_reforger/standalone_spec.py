@@ -185,7 +185,7 @@ SPEC = Spec(
         key="arma-reforger", label="Arma Reforger", find=_find, subdir="arma-reforger", build=_build,
         maps=_maps, extract=_extract,
         existing_outputs=_existing,
-        output_version="0.4.0",
+        output_version="0.10.0",  # 0.10.0: level format 4, unit format 3
         platforms=("windows-x64", "linux-x64"),
         contents=_contents, extract_content=_extract_content, catalog_items=_catalog_items, adopt=_adopt,
     )],
