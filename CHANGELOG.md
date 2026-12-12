@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.1
+
+- The app's `extract` takes map ids in any case (`arland` is `Arland`) and says when an id names no map or content
+  instead of only "nothing to extract"; a map recorded under another case is the same map, not a missing one.
+  Outputs unchanged (no new extract needed).
+- `tools/probe_level_heights.py <Level.glb>`: checks that a level's placed models stand on its ground (fails when
+  more than 2 % float over 3 m above it, as Arland's rocks and decals did before 0.10.0).
+
 ## 0.10.0
 
 - Normal and metal/roughness maps (glTF `normalTexture`, `metallicRoughnessTexture`, `occlusionTexture`) from the
