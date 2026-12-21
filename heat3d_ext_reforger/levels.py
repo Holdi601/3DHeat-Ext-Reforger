@@ -12,6 +12,7 @@ archive, offset, sizes): it changes when an update changes any of the world's fi
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import sys
@@ -157,6 +158,7 @@ def export_one(install: Path, fs, w: dict, folder: Path, args, log=print) -> int
     try:
         report = export_world(install, w["world"], out, ground_spacing=spacing, texture=args.texture_size,
                               structures=not args.no_structures, trees=args.trees,
+                              trees_as=getattr(args, "trees_as", "plants"),
                               boxes=getattr(args, "boxes", False), log=log)
     except (LookupError, EnfusionError, OSError) as exc:
         print(f"{w['id']}: not exported: {exc}", file=sys.stderr)
@@ -282,7 +284,10 @@ def add_verbs(sub) -> None:
                    help="terrain vertex spacing (default 2 m, 4 m for maps over 8 km)")
     p.add_argument("--texture-size", type=int, default=4096, metavar="PIXELS")
     p.add_argument("--no-structures", action="store_true")
-    p.add_argument("--trees", action="store_true")
+    p.add_argument("--trees", action=argparse.BooleanOptionalAction, default=True,
+                   help="trees and other vegetation (default; --no-trees leaves them out)")
+    p.add_argument("--trees-as", choices=("plants", "models"), default="plants",
+                   help="plants (default): instanced, every level of detail; models: as before 0.12.0")
     p.add_argument("--boxes", action="store_true", help="placed models as their boxes, untextured (format 2's look)")
     p.set_defaults(run=cmd_all)
     p = sub.add_parser("extract", help="maps by state or id, for the extractors manager")
@@ -297,7 +302,10 @@ def add_verbs(sub) -> None:
     p.add_argument("--ground-spacing", type=float, default=None, metavar="METRES")
     p.add_argument("--texture-size", type=int, default=4096, metavar="PIXELS")
     p.add_argument("--no-structures", action="store_true")
-    p.add_argument("--trees", action="store_true")
+    p.add_argument("--trees", action=argparse.BooleanOptionalAction, default=True,
+                   help="trees and other vegetation (default; --no-trees leaves them out)")
+    p.add_argument("--trees-as", choices=("plants", "models"), default="plants",
+                   help="plants (default): instanced, every level of detail; models: as before 0.12.0")
     p.add_argument("--boxes", action="store_true", help="placed models as their boxes, untextured (format 2's look)")
     p.set_defaults(run=cmd_extract)
     p = sub.add_parser("track", help="record maps extracted before the extractors manager kept a record "

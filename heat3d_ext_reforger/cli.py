@@ -1,7 +1,7 @@
 """
 heat3d-reforger-maps worlds   [--install folder]
 heat3d-reforger-maps world    <world> [-o world.glb] [--install folder] [--ground-spacing m]
-                              [--texture-size px] [--no-structures] [--trees]
+                              [--texture-size px] [--no-structures] [--no-trees] [--trees-as plants|models]
 heat3d-reforger-maps identify <file>
 
 `worlds` lists the worlds of the installed Arma Reforger that have a terrain,

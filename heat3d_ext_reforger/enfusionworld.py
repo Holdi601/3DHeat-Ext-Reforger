@@ -61,6 +61,7 @@ changing a coordinate.
 
 from __future__ import annotations
 
+import argparse
 import math
 import re
 import struct
@@ -477,6 +478,7 @@ class Placed:
     rot: np.ndarray | None = None  # (3, 3) for row vectors, scale included: world = model @ rot + at
     at: np.ndarray | None = None
     size: float = 0.0  # the model's box diagonal, metres, scaled
+    plant: bool = False  # a tree or other vegetation
 
 
 def place_structures(
@@ -489,7 +491,8 @@ def place_structures(
     smallest: float = 1.5,
     report: dict | None = None,
 ) -> list[Placed]:
-    """Every top-level entity with a model, as its model's box in the world."""
+    """Every top-level entity with a model, as its model's box in the world; trees and other vegetation (marked
+    `plant`) with `trees`."""
     report = report if report is not None else {}
     prefabs = Prefabs(fs)
     bounds: dict[str, tuple[np.ndarray, np.ndarray] | None] = {}
@@ -506,7 +509,7 @@ def place_structures(
         if coords is None or entity.prefab is None:
             continue
         if entity.cls == "Tree" and not trees:
-            note("tree (--trees adds them)")
+            note("tree (--no-trees left them out)")
             continue
         if entity.cls in ("DecalEntity",):
             continue
@@ -519,7 +522,7 @@ def place_structures(
             continue
         model = prefab.model
         if model.lower().startswith("assets/vegetation/") and not trees:
-            note("vegetation (--trees adds it)")
+            note("vegetation (--no-trees left it out)")
             continue
         if model not in bounds:
             try:
@@ -543,7 +546,8 @@ def place_structures(
         rot = rotation(entity.props.get("angles", (0.0, 0.0, 0.0)))
         at = np.array([x, y, z])
         corners = corners @ rot + at
-        out.append(Placed(model, corners, rot * scale, at, float(np.linalg.norm(high - low))))
+        plant = entity.cls == "Tree" or model.lower().startswith("assets/vegetation/")
+        out.append(Placed(model, corners, rot * scale, at, float(np.linalg.norm(high - low)), plant))
     return out
 
 
@@ -559,6 +563,7 @@ class WorldReport:
     texture: tuple[int, int] | None = None
     entities: int = 0
     structures: int = 0
+    plants: int = 0
     water_triangles: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
     objects: dict = field(default_factory=dict)
@@ -573,11 +578,18 @@ def export_world(
     ground_spacing: float = 2.0,
     texture: int = 4096,
     structures: bool = True,
-    trees: bool = False,
+    trees: bool = True,
     boxes: bool = False,
     area: tuple | None = None,
     log=print,
+    trees_as: str = "plants",
 ) -> WorldReport:
+    """`trees_as`: "plants" (the default) draws the vegetation as instanced kinds, every level of detail its
+    model has (`levelplants.py`), apart from the placed models' triangle budget; "models" draws it as the other
+    placed models, one node per tree at a budgeted level, as `--trees` did before 0.12.0. Boxes (`boxes`) leave the
+    vegetation out unless `trees_as` is "models"."""
+    if trees_as not in ("plants", "models"):
+        raise ValueError(f"trees_as must be 'plants' or 'models', not {trees_as!r}")
     from heat3d_gamefiles.glb import Part, write_glb
 
     started = time.time()
@@ -667,14 +679,27 @@ def export_world(
             placed = place_structures(world, terrain, fs, guids, trees=trees, report=report.skipped)
             if area is not None:
                 placed = [p for p in placed if xs[0] <= p.at[0] <= xs[-1] and zs[0] <= p.at[2] <= zs[-1]]
+            plants: list = []
+            if trees and (trees_as == "plants" or boxes):
+                plants = [p for p in placed if p.plant] if trees_as == "plants" and not boxes else []
+                if boxes and trees_as == "plants":
+                    report.skipped["vegetation (boxes draw no trees)"] = sum(p.plant for p in placed)
+                placed = [p for p in placed if not p.plant]
             report.structures = len(placed)
-            if placed and not boxes:
+            report.plants = len(plants)
+            if (placed or plants) and not boxes:
                 from .levelobjects import ObjectModels, write_level
                 from .materials import Materials
 
                 log(f"{name}: drawing {len(placed):,} placed models in their materials")
                 models = ObjectModels(fs, Materials(fs, 512))
-                placed = models.plan(placed)
+                placed = models.plan(placed) if placed else []
+                kinds = []
+                if plants:
+                    from .levelplants import plant_kinds
+
+                    log(f"{name}: {len(plants):,} trees and plants, each model once, instanced")
+                    kinds = plant_kinds(fs, models.mats, plants, report.skipped)
                 unread = []
                 for p in placed:
                     if models.get(p.model, p.size) is None:
@@ -685,7 +710,7 @@ def export_world(
                           np.concatenate([_BOX_FACES + 8 * i for i in range(len(unread))]))
                 stats = write_level(out, name, (grid.reshape(-1, 3), ground_faces, uvs, image), sea,
                                     [p for p in placed if models.get(p.model, p.size) is not None], models, bx,
-                                    {"game": "arma-reforger", "world": name, "format": 3})
+                                    {"game": "arma-reforger", "world": name, "format": 3}, kinds=kinds)
                 report.objects = stats
                 report.skipped.update({k: v for k, v in models.report.items() if k != "models read"})
                 log(f"{name}: written in {time.time() - started:.0f} s ({stats})")
@@ -741,7 +766,11 @@ def add_verbs(sub) -> None:
     p.add_argument("--ground-spacing", type=float, default=2.0, metavar="METRES", help="terrain vertex spacing in the file (default 2, the terrain's own)")
     p.add_argument("--texture-size", type=int, default=4096, metavar="PIXELS", help="the ground colour image's larger side (default 4096; 0 for none)")
     p.add_argument("--no-structures", action="store_true", help="leave out the placed models")
-    p.add_argument("--trees", action="store_true", help="also place trees and other vegetation")
+    p.add_argument("--trees", action=argparse.BooleanOptionalAction, default=True,
+                   help="place trees and other vegetation (the default; --no-trees leaves them out, as before 0.12.0)")
+    p.add_argument("--trees-as", choices=("plants", "models"), default="plants",
+                   help="plants (default): each tree model once in all its levels of detail, every tree an instance; "
+                        "models: one node per tree at a budgeted level, as --trees did before 0.12.0")
     p.add_argument("--boxes", action="store_true", help="placed models as their boxes, untextured")
     p.add_argument("--area", type=float, nargs=4, metavar=("X0", "Z0", "X1", "Z1"), default=None,
                    help="only this rectangle of the world, metres (a sample)")
@@ -770,6 +799,7 @@ def run(args) -> int:
             texture=args.texture_size,
             structures=not args.no_structures,
             trees=args.trees,
+            trees_as=args.trees_as,
             boxes=args.boxes,
             area=tuple(args.area) if args.area else None,
         )
@@ -784,6 +814,8 @@ def run(args) -> int:
         + (f"; colour {report.texture[0]} x {report.texture[1]}" if report.texture else "")
     )
     print(f"  structure  {report.structures:>10,} placed from {report.entities:,} entities {report.objects or '(boxes)'}")
+    if report.plants:
+        print(f"  plants     {report.plants:>10,} trees and plants, instanced")
     print(f"  water      {report.water_triangles:>10,} triangles (the sea)")
     if report.skipped:
         print("  left out   " + ", ".join(f"{k}: {v:,}" for k, v in sorted(report.skipped.items())))

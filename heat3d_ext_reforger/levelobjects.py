@@ -200,11 +200,58 @@ def _colour_bytes(rgb) -> tuple:
     return tuple(int(round(float(np.clip(c, 0, 1)) * 255)) for c in rgb[:3]) + (255,)
 
 
+def _write_kinds(g: _Glb, meshes: list, nodes: list, materials: list, kinds: list, stats: dict) -> None:
+    """Each kind as a node with `EXT_mesh_gpu_instancing` over its finest shape, its coarser shapes' meshes in
+    `extras.lods`, the distance up to which each but the last is drawn in `extras.lodDistances`."""
+    from heat3d_gamefiles.glb import compute_normals
+
+    plain = None
+    for k in kinds:
+        if not k.count or not k.shapes or not len(k.shapes[0][1]):
+            continue
+        if plain is None:
+            materials.append({"name": "instanced", "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 1.0}})
+            plain = len(materials) - 1
+        label = f"plants:{k.name}"
+        ids = []
+        for i, (v, f, c) in enumerate(k.shapes):
+            n = compute_normals(np.asarray(v, np.float64), np.asarray(f, np.int64))
+            c8 = np.clip(np.asarray(c, np.float32)[:, :3] * 255 + 0.5, 0, 255).astype(np.uint8)
+            q = g.primitive(v, f, None, None, n)
+            q["attributes"]["COLOR_0"] = g.accessor(np.concatenate([c8, np.full((len(c8), 1), 255, np.uint8)], 1),
+                                                    "VEC4", 5121, normalized=True)
+            q["material"] = plain
+            meshes.append({"name": label if i == 0 else f"{label} {k.labels[i]}", "primitives": [q]})
+            ids.append(len(meshes) - 1)
+
+        def inst(data, kind, bounds=False):
+            d = np.ascontiguousarray(data, np.float32)
+            extra = {"min": d.min(0).tolist(), "max": d.max(0).tolist()} if bounds else {}
+            return g.accessor(d, kind, 5126, target=None, **extra)
+
+        attrs = {"TRANSLATION": inst(k.translation, "VEC3", True), "ROTATION": inst(k.rotation, "VEC4"),
+                 "SCALE": inst(k.scale, "VEC3")}
+        if k.rows is not None:
+            for r in range(3):
+                attrs[f"_ROW{r}"] = inst(np.asarray(k.rows)[:, r, :], "VEC4")
+        extras = {"kind": k.name, "family": "trees", "lods": ids[1:], "levels": list(k.labels),
+                  "triangles": k.triangles, "count": int(k.count), "height": round(float(k.height), 3)}
+        if k.lod_distances:
+            extras["lodDistances"] = [float(d) for d in k.lod_distances]
+        nodes.append({"name": label, "mesh": ids[0], "extensions": {"EXT_mesh_gpu_instancing": {"attributes": attrs}},
+                      "extras": extras})
+        stats["plants"] += int(k.count)
+        stats["plantKinds"] += 1
+        stats["plantTriangles"] += k.triangles[0]
+
+
 def write_level(path: Path, name: str, ground: tuple, water: tuple | None, placed: list, models: ObjectModels,
-                boxes: tuple | None, extras: dict | None = None) -> dict:
+                boxes: tuple | None, extras: dict | None = None, kinds: list | None = None) -> dict:
     """Writes the level: `ground` (positions, faces, uv, image or None), `water` (positions, faces) or None, the
-    placed models (`placed`: items with `model`, `rot` 3x3 for row vectors, scale included, `at` and `size`) and
-    `boxes` (positions, faces) for those whose model did not read. Returns counts."""
+    placed models (`placed`: items with `model`, `rot` 3x3 for row vectors, scale included, `at` and `size`),
+    `boxes` (positions, faces) for those whose model did not read, and the vegetation as instanced kinds
+    (`levelplants.Kind`). Returns counts."""
     from heat3d_gamefiles.glb import compute_normals
 
     from .modelpack import encode_image
@@ -218,7 +265,7 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
     samplers = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497},
                 {"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
     stats = {"objects": 0, "boxes": 0, "models": 0, "materials": 0, "images": 0, "imageBytes": 0, "triangles": 0,
-             "mapBytes": 0}
+             "mapBytes": 0, "plants": 0, "plantKinds": 0, "plantTriangles": 0}
 
     def image(data: bytes, mime: str, sampler: int) -> int:
         images.append({"bufferView": g.view(data), "mimeType": mime})
@@ -337,6 +384,7 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
         meshes.append({"primitives": [bp]})
         nodes.append({"name": f"structure:{name}", "mesh": len(meshes) - 1})
         stats["boxes"] = len(boxes[1]) // 12
+    _write_kinds(g, meshes, nodes, materials, kinds or [], stats)
     gltf = {
         "asset": {"version": "2.0", "generator": "heat3d-reforger-maps", "extras": extras or {}},
         "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes, "meshes": meshes,
@@ -345,6 +393,9 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
     }
     if images:
         gltf.update({"images": images, "textures": textures, "samplers": samplers})
+    if any("extensions" in n for n in nodes):
+        # Not required: a reader without it still shows each kind's finest shape once, at the origin.
+        gltf["extensionsUsed"] = ["EXT_mesh_gpu_instancing"]
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((-len(js)) % 4)
     g.bin.extend(b"\0" * ((-len(g.bin)) % 4))

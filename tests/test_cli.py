@@ -31,7 +31,9 @@ def test_world_defaults_match_gamefiles():
     args = cli.parser().parse_args(["world", "Isle"])
     assert args.out is None and args.install is None
     assert args.ground_spacing == 2.0 and args.texture_size == 4096
-    assert not args.no_structures and not args.trees
+    assert not args.no_structures and args.trees and args.trees_as == "plants"
+    old = cli.parser().parse_args(["world", "Isle", "--no-trees", "--trees-as", "models"])
+    assert not old.trees and old.trees_as == "models"
 
 
 @pytest.mark.parametrize("verb", ["worlds", "enfusion-worlds"])

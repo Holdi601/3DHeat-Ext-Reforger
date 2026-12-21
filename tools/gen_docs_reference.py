@@ -30,7 +30,8 @@ def outputs():
     return ["### `.glb` parts", "",
             "`ground:<world>` (the terrain, with its colour map), `water:<world>` (the sea, at height zero) and "
             "`structure:<model>` (one node per placed model, sharing its model's mesh, in the game's materials; "
-            "trees and vegetation only with `--trees`; with `--boxes`, or for a model that does not read, a box "
+            "trees and vegetation apart, as instanced `plants:<model>` kinds in every level of detail, unless "
+            "`--no-trees` or `--trees-as models`; with `--boxes`, or for a model that does not read, a box "
             "in `structure:<world>`), where `<world>` is the last part of the world's name as `worlds` prints it.",
             "",
             "`asset.generator`: `heat3d-reforger-maps`; with `--boxes`, `heat3d_gamefiles` (the glTF writer of "

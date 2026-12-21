@@ -385,9 +385,8 @@ class TestExport:
         nodes = [n["name"] for n in glb_json(out)["nodes"]]
         assert "ground:Isle" in nodes and "structure:Isle" in nodes
         assert report.terrain.mismatches == 0 and report.texture is not None
-        # Two trees left out by default, one house placed; its door is a child and is not.
-        assert report.structures == 1
-        assert report.skipped.get("tree (--trees adds them)") == 2
+        # One house placed (its door is a child and is not); the two trees go apart, as plants.
+        assert report.structures == 1 and report.plants == 2
 
     def test_a_relative_height_is_measured_from_the_ground(self, tmp_path):
         root = install(tmp_path)

@@ -125,7 +125,7 @@ and a line per world. Without pip, the tool finds GameFiles in
 
 ```bash
 heat3d-reforger-maps world <world> -o world.glb
-heat3d-reforger-maps world <world> --trees                    # vegetation too
+heat3d-reforger-maps world <world> --no-trees                 # no vegetation (lighter)
 heat3d-reforger-maps world <world> --area 2950 2650 3350 3050 # only this rectangle (metres), a sample
 heat3d-reforger-maps world <world> --texture-size 0           # flat colour, small file
 ```
@@ -137,7 +137,8 @@ heat3d-reforger-maps world <world> --texture-size 0           # flat colour, sma
 | `--ground-spacing METRES` | the terrain's vertex spacing in the file (default 2, the terrain's own) |
 | `--texture-size PIXELS` | the ground colour image's larger side (default 4096; 0 for none) |
 | `--no-structures` | leave out the placed models |
-| `--trees` | also place trees and other vegetation (their leaves cut out of their cards) |
+| `--no-trees` | leave trees and other vegetation out (they are placed by default) |
+| `--trees-as {plants,models}` | `plants` (default): each tree model once in all its levels of detail, every tree an instance the viewer draws in the shape its distance asks for; `models`: one node per tree at a budgeted level, textured, as `--trees` did before 0.12.0 |
 | `--boxes` | the placed models as their boxes, untextured (the look of levels before 0.9.0) |
 | `--area X0 Z0 X1 Z1` | only this rectangle of the world, in metres: the ground, its colour, the sea and the models in it |
 

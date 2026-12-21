@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.0
+
+- `world` places trees and other vegetation by default, as instanced kinds (glTF `EXT_mesh_gpu_instancing`): each
+  model once in every level of detail it has, `plants:<model>`, every tree one instance, with the game's own switch
+  points turned into `extras.lodDistances`. The viewer draws them in its plants pass, the finest level everywhere at
+  **Level detail: Full**. They are kept apart from the placed models' triangle budget, so buildings keep their detail.
+  `--no-trees` leaves them out and `--trees-as models` draws them as `--trees` did before.
+
 ## 0.11.0
 
 - `models` writes the soldiers of the US Army, the Soviet Army and FIA by role, and the civilians, beside the vehicles

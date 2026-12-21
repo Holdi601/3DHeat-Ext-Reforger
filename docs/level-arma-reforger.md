@@ -36,7 +36,7 @@ the same options.
 3. **Variations:**
 
    ```
-   heat3d-reforger-maps world <world> --trees               # vegetation too
+   heat3d-reforger-maps world <world> --no-trees            # no vegetation (lighter)
    heat3d-reforger-maps world <world> --area 2950 2650 3350 3050   # one rectangle, a small sample
    heat3d-reforger-maps world <world> --boxes               # placed models as untextured boxes
    heat3d-reforger-maps world <world> --texture-size 0      # flat colour, small file
@@ -55,7 +55,8 @@ the same options.
 | `--ground-spacing METRES` | 2 (the terrain's own) | the terrain's vertex spacing in the file |
 | `--texture-size PIXELS` | 4096 | the ground colour image's larger side; 0 for flat colour |
 | `--no-structures` | | leave the placed models out |
-| `--trees` | off | also place trees and other vegetation |
+| `--trees`, `--no-trees` | on | place trees and other vegetation, or leave them out |
+| `--trees-as {plants,models}` | plants | `plants`: instanced, every level of detail (see below); `models`: one node per tree at a budgeted level, textured, as `--trees` did before 0.12.0 |
 | `--boxes` | off | the placed models as their boxes, untextured (as before 0.9.0) |
 | `--area X0 Z0 X1 Z1` | whole world | only this rectangle, in metres: ground, colour, sea and the models in it |
 
@@ -98,6 +99,19 @@ read is drawn as its box (`structure:<world>`). Coordinates are the game's own: 
 z north, in metres - what an in-game recording reports. The game's frame is
 left-handed; *invert world axis* in the viewer shows it unmirrored.
 
+**Trees and other vegetation** (entities of class `Tree` and models under `assets/vegetation/`, at least 1.5 m
+across) are drawn apart from that budget, as instanced kinds (glTF `EXT_mesh_gpu_instancing`): each model once,
+node `plants:<model path>`, its mesh the model's finest level of detail and `extras.lods` every coarser one, every
+tree that stands it one instance (position, turn, size; exact rows `_ROW0`..`_ROW2` where those do not say it). The
+viewer draws them in its plants pass, solid, in the shape their distance asks for; **Level detail: Full** draws every
+tree at the model's finest level, as in the game close up. Each level carries the share of the screen's height down to
+which the game draws it (0.5, 0.15, 0.02, then 0); `extras.lodDistances` turns these into metres for a model of the
+placements' typical size in a 1080-pixel view 60 degrees high (a 20 m tree: about 35 m, 115 m and 870 m; a level
+whose share is 0 gets twice the distance before it). The shapes carry no images: each corner is in its material's
+colour (the mean of the image's drawn pixels), so leaf cards show as solid green cards. A tree mirrored by its
+placement is a kind of its own (`plants:<model> mirrored`). `--trees-as models` draws the vegetation as before 0.12.0;
+`--boxes` leaves it out unless `--trees-as models`.
+
 ## How it is read and checked
 
 No Workbench is needed and nothing is encrypted.
@@ -113,7 +127,7 @@ No Workbench is needed and nothing is encrypted.
 
 Objects marked as standing at an absolute height sit within centimetres of the
 decoded terrain (with the grid transposed they would be metres off). Not drawn:
-trees by default (`--trees` adds them), child entities, lakes and rivers,
+trees with `--no-trees`, child entities, lakes and rivers,
 textures with pre-DX10 headers, decals that only shape the light (rivets, wear).
 
 **Terms:** the tool reads the files of your own install; the output is for your

@@ -63,7 +63,8 @@ options:
 ```text
 usage: heat3d-reforger-maps world [-h] [-o OUT] [--install INSTALL]
                                   [--ground-spacing METRES] [--texture-size PIXELS]
-                                  [--no-structures] [--trees] [--boxes]
+                                  [--no-structures] [--trees | --no-trees]
+                                  [--trees-as {plants,models}] [--boxes]
                                   [--area X0 Z0 X1 Z1]
                                   world
 
@@ -82,7 +83,12 @@ options:
                         the ground colour image's larger side (default 4096; 0 for
                         none)
   --no-structures       leave out the placed models
-  --trees               also place trees and other vegetation
+  --trees, --no-trees   place trees and other vegetation (the default; --no-trees
+                        leaves them out, as before 0.12.0)
+  --trees-as {plants,models}
+                        plants (default): each tree model once in all its levels of
+                        detail, every tree an instance; models: one node per tree at a
+                        budgeted level, as --trees did before 0.12.0
   --boxes               placed models as their boxes, untextured
   --area X0 Z0 X1 Z1    only this rectangle of the world, metres (a sample)
 ```
@@ -103,7 +109,7 @@ options:
 
 ### `.glb` parts
 
-`ground:<world>` (the terrain, with its colour map), `water:<world>` (the sea, at height zero) and `structure:<model>` (one node per placed model, sharing its model's mesh, in the game's materials; trees and vegetation only with `--trees`; with `--boxes`, or for a model that does not read, a box in `structure:<world>`), where `<world>` is the last part of the world's name as `worlds` prints it.
+`ground:<world>` (the terrain, with its colour map), `water:<world>` (the sea, at height zero) and `structure:<model>` (one node per placed model, sharing its model's mesh, in the game's materials; trees and vegetation apart, as instanced `plants:<model>` kinds in every level of detail, unless `--no-trees` or `--trees-as models`; with `--boxes`, or for a model that does not read, a box in `structure:<world>`), where `<world>` is the last part of the world's name as `worlds` prints it.
 
 `asset.generator`: `heat3d-reforger-maps`; with `--boxes`, `heat3d_gamefiles` (the glTF writer of 3DHeat GameFiles). `asset.extras.format`: the level format (3 since 0.9.0, textured models).
 
