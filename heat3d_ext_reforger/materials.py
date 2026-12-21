@@ -15,6 +15,7 @@ red. What is read, by class:
   red, green and blue are (`MaskRedScale`, `MaskGreenScale`, `MaskBlueScale`), broken up by its own tiled detail
   mask (`Mask_n`, `MaskUVScale_n`, `MaskOffset_n`, `MaskSharpness_n`); the ambient occlusion (`GlobalAOMap`, else
   the global `NMO` map's alpha) darkens the creases a little. Dirt and mud (they depend on the world and weather) are left out.
+  Without a mask and with layer 1 alone (every uniform) it is the plain material of that layer's maps.
 - `MatPBRDecal`: its `BCRMap` (or plain `Color`) cut out by its `OpacityMap` (MASK); a decal with neither, or
   whose only colour is a shared tiling map (rivets, wear: they shape the surface's light more than its colour), is
   left out.
@@ -134,6 +135,18 @@ class _Emat:
             return (1.0, 1.0), (0.0, 0.0)
         g = lambda k, d: _floats(b.props.get(k, []), 1, (d,))[0] if b.props.get(k) else d  # noqa: E731
         return (g("TilingU", 1.0), g("TilingV", 1.0)), (g("OffsetU", 0.0), g("OffsetV", 0.0))
+
+
+def _one_layer(e: _Emat) -> _Emat:
+    """A layered material with its first layer only, as the plain material it amounts to."""
+    of = {"Color": "Color_1", "BCRMap": "BCR_1", "NMOMap": "NMO_1", "UVSrcGlobalMaps": "UVSrc_1",
+          "RoughnessScale": "Roughness_1", "MetalnessScale": "Metalness_1"}
+    props = {k: v for k, v in e.props.items() if k not in of}
+    props.update({k: e.props[v] for k, v in of.items() if v in e.props})
+    blocks = {k: v for k, v in e.blocks.items() if k != "GlobalMapsUVTransform"}
+    if "UVTransform_1" in blocks:
+        blocks["GlobalMapsUVTransform"] = blocks["UVTransform_1"]
+    return _Emat(e.cls, props, blocks)
 
 
 class Materials:
@@ -329,6 +342,9 @@ class Materials:
         m.extra = "decal"
 
     def _multi(self, e: _Emat, m: Material) -> None:
+        if not e.s("MaskMap") and e.s("BCR_1") and not any(e.f(f"Enabled_{k}", 0.0) >= 0.5 for k in (2, 3, 4)):
+            self._basic(_one_layer(e), m)  # clothing: one layer whose map is the whole piece, camouflage and all
+            return
         m.extra, m.uv_set = "paint", self._uv_set(e)
         m.uv_scale, m.uv_offset = e.tiling("GlobalMapsUVTransform")
         mask = self.texture(e.s("MaskMap")) if e.s("MaskMap") else None

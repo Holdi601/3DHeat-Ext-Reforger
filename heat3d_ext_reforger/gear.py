@@ -178,7 +178,7 @@ def game_build(install: Path) -> str:
 
 
 def cmd_models(args) -> int:
-    """Every catalogued vehicle as a local model pack: `<levels>/model-packs/arma-reforger/`."""
+    """Every catalogued vehicle, soldier and civilian as a local model pack: `<levels>/model-packs/arma-reforger/`."""
     import hashlib
     import os
     import time
@@ -199,7 +199,8 @@ def cmd_models(args) -> int:
         return 2
     fs = FileSystem.of_install(install)
     t0 = time.monotonic()
-    items = [it for it in build(fs) if it["kind"] == "vehicle"]
+    catalogue = build(fs)
+    items = [it for it in catalogue if it["kind"] == "vehicle" and not getattr(args, "soldiers", False)]
     if args.only:
         items = [it for it in items if any(o.lower() in it["id"].lower() for o in args.only)]
     pack = Pack(Path(lv) / "model-packs" / "arma-reforger", "arma-reforger", game_build(install),
@@ -244,6 +245,10 @@ def cmd_models(args) -> int:
     for u in list(pack.index["units"]):
         e = pack.index["units"][u]
         e["aliases"] = sorted(a for a in e.get("aliases", []) if a != u)
+    from .soldiers import write
+
+    written, unchanged, missed = write(fs, pack, catalogue, builder.mats, args.only, args.force)
+    done, same, failed = done + written, same + unchanged, failed + missed
     pack.save()
     print(f"arma-reforger: {done} written, {same} unchanged or shared, {failed} failed; {pack.bytes / 1e6:.1f} MB; "
           f"{time.monotonic() - t0:.0f} s -> {pack.index_path}")
@@ -294,10 +299,12 @@ def add_verbs(sub) -> None:
     p.add_argument("-o", "--out", help="the .json to write (default <HEAT3D_LEVELS>/arma-reforger/catalog.json)")
     p.add_argument("--game", help="the Arma Reforger folder")
     p.set_defaults(run=cmd_catalog)
-    p = sub.add_parser("models", help="every catalogued vehicle's model -> a local model pack for the viewer")
+    p = sub.add_parser("models", help="every catalogued vehicle's, soldier's and civilian's model -> a local model "
+                                      "pack for the viewer")
     p.add_argument("-o", "--out", help="the levels folder (default HEAT3D_LEVELS); the pack goes to "
                                        "<out>/model-packs/arma-reforger/")
     p.add_argument("--game", help="the Arma Reforger folder")
-    p.add_argument("--only", nargs="*", help="only vehicles whose id contains one of these")
-    p.add_argument("--force", action="store_true", help="write every vehicle again, even unchanged ones")
+    p.add_argument("--only", nargs="*", help="only vehicles and soldiers whose name contains one of these")
+    p.add_argument("--soldiers", action="store_true", help="only the soldiers and civilians, no vehicles")
+    p.add_argument("--force", action="store_true", help="write every model again, even unchanged ones")
     p.set_defaults(run=cmd_models)

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.0
+
+- `models` writes the soldiers of the US Army, the Soviet Army and FIA by role, and the civilians, beside the vehicles
+  (`models --soldiers`: only them): the body with one of the game's heads, the uniform, vest, pack, pouches and headgear
+  their prefab lists, and the weapon with its magazine, optic and bipod in the hands, posed by the game's own idle
+  with the weapon raised (civilians: standing), three levels of detail and a `rig`, so the viewer makes them walk,
+  crouch, lie and aim. Look-alikes (a suppressed rifle only) share one file.
+- Readers: `anm.py` (the animations), the skin weights and submesh names of `xob.py`.
+- A layered material with one layer and no mask (every uniform) is drawn with that layer's map, not in one colour.
+
 ## 0.10.1
 
 - The app's `extract` takes map ids in any case (`arland` is `Arland`) and says when an id names no map or content

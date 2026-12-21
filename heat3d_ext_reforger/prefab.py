@@ -39,6 +39,8 @@ class Block:
     parent: str = ""
     props: dict[str, list[str]] = field(default_factory=dict)
     blocks: list["Block"] = field(default_factory=list)
+    #: The last word before the brace: a slot's own name in `AttachmentSlot InventoryStorageSlot Handguard {`.
+    label: str = ""
 
     def walk(self):
         yield self
@@ -80,6 +82,7 @@ def parse(text: str) -> Block:
                 rest = rest[:i]
             rest = [r for r in rest if r != "+"]
             b.name = rest[0].strip('"') if rest else ""
+            b.label = rest[-1].strip('"') if rest else ""
             stack[-1].blocks.append(b)
             stack.append(b)
             continue

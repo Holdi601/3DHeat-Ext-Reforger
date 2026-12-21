@@ -54,7 +54,7 @@ def _build(game: Path) -> str | None:
 
 # ------------------------------------------------------------------ content (catalogue, model pack)
 
-CONTENT = {"catalog": ("catalog", "Vehicles, weapons, equipment and soldiers"), "models": ("models", "Vehicle models")}
+CONTENT = {"catalog": ("catalog", "Vehicles, weapons, equipment and soldiers"), "models": ("models", "Vehicle and soldier models")}
 
 
 def _content_source(cid: str, title: str, sources: list[Path], kind: str) -> MapSource:
@@ -186,6 +186,7 @@ SPEC = Spec(
         maps=_maps, extract=_extract,
         existing_outputs=_existing,
         output_version="0.10.0",  # 0.10.0: level format 4, unit format 3
+        content_output_versions={"models": "0.11.0"},  # 0.11.0: the soldiers
         platforms=("windows-x64", "linux-x64"),
         contents=_contents, extract_content=_extract_content, catalog_items=_catalog_items, adopt=_adopt,
     )],

@@ -90,6 +90,11 @@ class Mesh:
     faces: np.ndarray
     node: np.ndarray
     uvs: list = field(default_factory=list)  # per UV set: (n, 2) float32, v down as the textures are stored
+    #: A skinned submesh's nodes and weights per vertex, (n, 4) each; None where every vertex follows one node.
+    bones: np.ndarray | None = None
+    weights: np.ndarray | None = None
+    #: The submesh's place in its level.
+    index: int = 0
 
 
 def _quat(q) -> np.ndarray:
@@ -134,6 +139,7 @@ class Xob:
         at += 4 * nmat
         self.materials = [(pool[table[2 * i]], pool[table[2 * i + 1]]) for i in range(nmat)]
         raw = []
+        self.pool, self.pool_end = pool, 0
         for _ in range(nnode):
             (name,) = struct.unpack_from("<I", h, at)
             f = struct.unpack_from("<7f", h, at + 4)
@@ -141,6 +147,7 @@ class Xob:
             local = np.eye(4)
             local[:3, :3] = _quat(f[3:])
             local[:3, 3] = f[:3]
+            self.pool_end = max(self.pool_end, name + 1)
             raw.append((pool[name] if name < len(pool) else f"node{len(raw)}", sib, child, local))
             at += 36
         parent = [-1] * nnode
@@ -182,6 +189,13 @@ class Xob:
             at += 28 * nbox
             self.lods.append(Lod(dist, off, packed, unpacked, subs))
 
+    def object_names(self) -> list[str]:
+        """The names of the finest level's submeshes (`Basebody_Torso`), in order: the strings after the nodes'.
+        Empty where the model has fewer than submeshes."""
+        n = len(self.lods[0].submeshes) if self.lods else 0
+        names = self.pool[self.pool_end : self.pool_end + n]
+        return names if self.pool_end and len(names) == n else []
+
     def node_index(self, name: str) -> int:
         low = name.lower()
         return next((i for i, n in enumerate(self.nodes) if n.name.lower() == low), -1)
@@ -207,6 +221,7 @@ class Xob:
             if len(faces) and faces.max() >= s.vertices:
                 raise EnfusionError(f"submesh {k} of level {level}: an index past its vertices")
             node = np.zeros(s.vertices, np.int64)
+            skin_bones = skin_weights = None
             if s.skinned and s.skins and s.bones:
                 skin = pos[:, 3].view(np.uint32).astype(np.int64)
                 recs = np.frombuffer(raw, np.uint8, 16 * s.skins, end - 16 * s.skins).reshape(-1, 16)
@@ -216,7 +231,10 @@ class Xob:
                 best = slots[np.arange(len(recs)), weights.argmax(1)]
                 bones = np.array(s.bones + [0], np.int64)
                 best = bones[np.minimum(best, len(s.bones))]
-                node = best[np.minimum(skin, len(recs) - 1)]
+                rec = np.minimum(skin, len(recs) - 1)
+                node = best[rec]
+                skin_bones = bones[np.minimum(slots, len(s.bones))][rec]
+                skin_weights = np.clip(weights, 0, 1)[rec]
             elif s.bones:
                 node[:] = s.bones[0]
             name = self.materials[s.material][0] if s.material < len(self.materials) else ""
@@ -228,7 +246,7 @@ class Xob:
                 t = (block[:, j].astype(np.float32) / 32767.0 + 1) * 0.5
                 lo = np.array([r[0], r[2]], np.float32)
                 uvs.append(lo + t * (np.array([r[1], r[3]], np.float32) - lo))
-            out.append(Mesh(s, name, positions, faces, node, uvs))
+            out.append(Mesh(s, name, positions, faces, node, uvs, skin_bones, skin_weights, k))
             at = end
         if at != len(raw):
             raise EnfusionError(f"level {level}: {len(raw) - at} bytes left after its submeshes")
