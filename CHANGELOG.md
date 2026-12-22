@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Resized material maps and model pack pictures keep their colour where alpha is 0 or low: each channel is
+  resized on its own (Pillow weights an RGBA picture's colour by its alpha, which darkened colour maps that
+  keep roughness there).
+
 ## 0.12.0
 
 - `world` places trees and other vegetation by default, as instanced kinds (glTF `EXT_mesh_gpu_instancing`): each

@@ -436,6 +436,16 @@ def mr_image(ao: np.ndarray, rough, metal) -> np.ndarray:
     return np.stack([np.asarray(ao, np.uint8), g, b], -1)
 
 
+def resize_bands(im, size: tuple[int, int], resample):
+    """An image resized channel by channel. Pillow weights an RGBA image's colour by its alpha when it resizes,
+    so where alpha is 0 the colour came out black: wrong where alpha is data (masks, gloss, layer weights)."""
+    from PIL import Image
+
+    if im.mode != "RGBA":
+        return im.resize(size, resample)
+    return Image.merge("RGBA", [band.resize(size, resample) for band in im.split()])
+
+
 def _resize(img: np.ndarray, largest: int, shape: tuple | None = None) -> np.ndarray:
     from PIL import Image
 
@@ -445,7 +455,7 @@ def _resize(img: np.ndarray, largest: int, shape: tuple | None = None) -> np.nda
         shape = (max(1, round(h * s)), max(1, round(w * s)))
     if (h, w) == tuple(shape):
         return img
-    return np.asarray(Image.fromarray(img).resize((shape[1], shape[0]), Image.BILINEAR))
+    return np.asarray(resize_bands(Image.fromarray(img), (shape[1], shape[0]), Image.BILINEAR))
 
 
 def _mean_colour(m: Material) -> tuple:

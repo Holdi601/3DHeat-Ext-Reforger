@@ -326,3 +326,19 @@ def test_level_materials_carry_maps(fs, tmp_path):
     refs = [m["normalTexture"]["index"], m["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"],
             m["pbrMetallicRoughness"]["baseColorTexture"]["index"]]
     assert len(set(refs)) == 3 and all(0 <= i < len(js["textures"]) for i in refs)
+
+
+def test_shrinking_keeps_colour_where_alpha_is_zero():
+    # Alpha here is data (roughness or a mask), not opacity: Pillow alone would weight the colour by it.
+    import io
+
+    from PIL import Image
+
+    from heat3d_ext_reforger import materials, modelpack
+
+    rgba = np.zeros((64, 64, 4), np.uint8)
+    rgba[..., 0], rgba[..., 1], rgba[..., 2] = 200, 120, 40
+    packed = modelpack.encode_image(rgba, True, 16)
+    for small in (materials._resize(rgba, 16), np.asarray(Image.open(io.BytesIO(packed)).convert("RGBA"))):
+        assert small.shape == (16, 16, 4) and small[..., 3].max() == 0
+        assert np.abs(small[..., :3].astype(int) - [200, 120, 40]).max() <= 1

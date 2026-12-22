@@ -370,10 +370,12 @@ def encode_image(img: np.ndarray, alpha: bool, largest: int, quality: int = 85) 
 
     from PIL import Image
 
+    from .materials import resize_bands
+
     im = Image.fromarray(np.ascontiguousarray(img))
     if max(im.size) > largest:
         s = largest / max(im.size)
-        im = im.resize((max(1, round(im.size[0] * s)), max(1, round(im.size[1] * s))), Image.LANCZOS)
+        im = resize_bands(im, (max(1, round(im.size[0] * s)), max(1, round(im.size[1] * s))), Image.LANCZOS)
     buf = io.BytesIO()
     if alpha:
         im.save(buf, "PNG", optimize=True)
