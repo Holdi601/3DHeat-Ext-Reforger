@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.12.1
 
+- The instanced trees and plants are drawn in their textures: each level of detail one primitive per material, with
+  TEXCOORD_0 and the material's base colour image (leaf cards `alphaMode` MASK at their cutoff), the images shared with
+  the placed models' (until now each corner carried its material's mean colour, so leaf cards showed as solid cards).
+  Level format 5: levels written before are listed as `outdated`.
 - An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
   installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
   file already in the levels folder as `changed`, so the program offers to extract it again.

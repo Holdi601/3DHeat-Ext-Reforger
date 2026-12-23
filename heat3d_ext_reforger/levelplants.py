@@ -11,8 +11,11 @@ where a model of the placements' typical size covers that share of a 1080-pixel-
 (`REF_FOCAL_PX`), the reference the viewer's distances are in. A level whose value is 0 or not under the one before
 it gets twice the distance before it, so every level keeps its place in the chain.
 
-Shapes are plain, as the viewer draws its plants: POSITION, NORMAL and COLOR_0 (each corner in its material's colour:
-the mean of the image's drawn pixels, sRGB), no images. Frames: a model's points are the game's (Y up), placed by the
+Shapes are drawn in their materials as the placed models are (`levelobjects.py`): one primitive per material, with
+COLOR_0 (the material's colour, sRGB) and, where the material has an image, TEXCOORD_0 and its base colour texture
+(foliage cards cut out by their alpha: MASK); each material's image is written once, whichever kinds and placed models
+draw it. A shape is (verts, faces, uvs, parts): the level's drawn submeshes one after the other, `parts` each
+material's run of them, (material id, first vertex, end vertex, first face, end face). Frames: a model's points are the game's (Y up), placed by the
 world's 3x3 (row vectors, size included) and position: the instance A = rot^T, t = at. A placement the world
 mirrors (det < 0) cannot be an instance of that shape: it goes to a kind of its own whose shapes are mirrored along
 x (G = diag(-1, 1, 1)), placed by A G. Each placement's exact rows are written as `_ROW0`.. `_ROW2` where a rotation
@@ -41,7 +44,7 @@ class Kind:
     """One model's placements of one handedness."""
 
     name: str
-    shapes: list  # [(verts float32 (k, 3), faces uint32 (m, 3), colours float32 (k, 3) sRGB)], finest first
+    shapes: list  # [(verts float32 (k, 3), faces uint32 (m, 3), uvs float32 (k, 2), parts)], finest first
     labels: list  # "lod0", "lod1", ...
     lod_distances: list | None  # the distance up to which each shape but the last is drawn, metres
     translation: np.ndarray  # (n, 3) float32
@@ -108,7 +111,7 @@ def nearest_trs(a: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 def make_kinds(name: str, a: np.ndarray, t: np.ndarray, shapes: list, labels: list,
                lod_distances: list | None) -> tuple[list[Kind], int]:
     """The kinds of one model: `a` (n, 3, 3) each placement's matrix (column vectors, size included), `t` (n, 3)
-    where it stands, `shapes` [(verts, faces, sRGB colours)] in the model's frame, finest first. Returns the kinds
+    where it stands, `shapes` [(verts, faces, uvs, parts)] in the model's frame, finest first. Returns the kinds
     (one per handedness) and how many placements were left out (not finite, flat)."""
     a = np.asarray(a, np.float64).reshape(-1, 3, 3)
     t = np.asarray(t, np.float64).reshape(-1, 3)
@@ -126,12 +129,12 @@ def make_kinds(name: str, a: np.ndarray, t: np.ndarray, shapes: list, labels: li
         aa = a[sel] * G[None, None, :] if flip else a[sel]
         q, s, exact = nearest_trs(aa)
         ks = []
-        for v, f, c in shapes:
+        for v, f, uv, parts in shapes:
             sv = np.asarray(v, np.float64)
             sf = np.asarray(f, np.int64)
             if flip:
                 sv, sf = sv * G, sf[:, [0, 2, 1]]
-            ks.append((sv.astype(np.float32), sf.astype(np.uint32), np.asarray(c, np.float32)))
+            ks.append((sv.astype(np.float32), sf.astype(np.uint32), np.asarray(uv, np.float32), list(parts)))
         tt = t[sel]
         rows = None if exact.all() else np.concatenate([aa, tt[:, :, None]], 2).astype(np.float32)
         top = float(np.max(ks[0][0].astype(np.float64) @ aa[:, 1, :].T)) if len(ks[0][0]) else 0.0
@@ -156,26 +159,39 @@ def switch_distances(shares: list, size: float) -> list[float]:
 
 
 def model_levels(x: Xob, mats) -> tuple[list, list, list]:
-    """A model's levels as plain shapes: each level's drawn submeshes in one mesh, each corner in its material's
-    colour. Returns the shapes, their labels and their screen shares, finest first; levels with nothing drawn are
-    left out."""
+    """A model's levels as shapes in their materials: each level's drawn submeshes in one mesh, grouped by material,
+    each with the UVs its material's image is laid on (`levelobjects.ObjectModels` lays them the same way). Returns
+    the shapes (verts, faces, uvs, parts), their labels and their screen shares, finest first; levels with nothing
+    drawn are left out."""
     mids = [mats.id(p, n) for n, p in x.materials]
     drawn = [mats.by_id(i).kind != "skip" for i in mids]
     shapes, labels, shares = [], [], []
     for level, lod in enumerate(x.lods):
-        vs, fs, cs, at = [], [], [], 0
+        groups: dict[int, list] = {}
         for mesh in x.mesh(level):
             k = mesh.submesh.material
             if k >= len(mids) or not drawn[k] or not len(mesh.faces):
                 continue
-            colour = np.asarray(mats.by_id(mids[k]).colour[:3], np.float32)
-            vs.append(np.asarray(mesh.positions, np.float32))
-            fs.append(np.asarray(mesh.faces, np.int64) + at)
-            cs.append(np.tile(colour, (len(mesh.positions), 1)))
-            at += len(mesh.positions)
-        if not fs:
+            m = mats.by_id(mids[k])
+            if mesh.uvs:
+                uv = mesh.uvs[min(m.uv_set, len(mesh.uvs) - 1)]
+                uv = uv * np.array(m.uv_scale, np.float32) + np.array(m.uv_offset, np.float32)
+            else:
+                uv = np.zeros((len(mesh.positions), 2), np.float32)
+            groups.setdefault(mids[k], []).append((mesh.positions, mesh.faces, uv))
+        if not groups:
             continue
-        shapes.append((np.concatenate(vs), np.concatenate(fs), np.concatenate(cs)))
+        vs, fs, uvs, parts, at, nf = [], [], [], [], 0, 0
+        for mid, items in groups.items():
+            v0, f0 = at, nf
+            for v, f, uv in items:
+                vs.append(np.asarray(v, np.float32))
+                fs.append(np.asarray(f, np.int64).reshape(-1, 3) + at)
+                uvs.append(np.asarray(uv, np.float32).reshape(-1, 2))
+                at += len(v)
+                nf += len(fs[-1])
+            parts.append((mid, v0, at, f0, nf))
+        shapes.append((np.concatenate(vs), np.concatenate(fs), np.concatenate(uvs), parts))
         labels.append(f"lod{level}")
         shares.append(float(lod.distance))
     return shapes, labels, shares

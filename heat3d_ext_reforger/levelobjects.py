@@ -12,12 +12,15 @@ placed models are left out until they do. A model that does not read is
 drawn as its box, as before.
 
 Materials as `materials.py` resolves them, their images at most 512 px (`IMAGE_SIDE`), one image per material
-however often it is drawn: JPEG, or PNG where its alpha cuts it out (foliage, fences, decals: glTF MASK); glass
-BLEND; a surface drawn in the terrain's own textures (`MatTerrainObject`) in the ground's mean colour. Every
+however often it is drawn, identical images once (a leaf atlas several materials share): JPEG, or PNG where its alpha
+cuts it out (foliage, fences, decals: glTF MASK); glass BLEND; a surface drawn in the terrain's own textures (`MatTerrainObject`) in the ground's mean colour. Every
 primitive carries COLOR_0, the material's colour (sRGB bytes), and TEXCOORD_0 when it has an image
 (repeating: a wall's UVs may run past 0..1). A material's `baseColorFactor` stays white (but for glass's alpha):
 glTF multiplies it with COLOR_0. A textured material also carries its normal map and metal/roughness image
 (`materials.py`; at most 256 px, identical images once, MAP_BUDGET bytes in all, then none).
+
+The vegetation's instanced kinds (`levelplants.py`) are drawn in the same materials, one primitive per material,
+their images shared with the placed models'.
 
 The ground keeps its colour map (POSITION, NORMAL, TEXCOORD_0 and one JPEG, clamped), the sea its flat colour.
 """
@@ -200,29 +203,30 @@ def _colour_bytes(rgb) -> tuple:
     return tuple(int(round(float(np.clip(c, 0, 1)) * 255)) for c in rgb[:3]) + (255,)
 
 
-def _write_kinds(g: _Glb, meshes: list, nodes: list, materials: list, kinds: list, stats: dict) -> None:
+def _write_kinds(g: _Glb, meshes: list, nodes: list, material, kinds: list, stats: dict) -> None:
     """Each kind as a node with `EXT_mesh_gpu_instancing` over its finest shape, its coarser shapes' meshes in
-    `extras.lods`, the distance up to which each but the last is drawn in `extras.lodDistances`."""
+    `extras.lods`, the distance up to which each but the last is drawn in `extras.lodDistances`. A shape is one
+    primitive per material, in the placed models' materials (`material(id)` -> glTF index, COLOR_0, textured), so an
+    image is written once however many kinds and models draw it."""
     from heat3d_gamefiles.glb import compute_normals
 
-    plain = None
     for k in kinds:
         if not k.count or not k.shapes or not len(k.shapes[0][1]):
             continue
-        if plain is None:
-            materials.append({"name": "instanced", "pbrMetallicRoughness": {
-                "baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 1.0}})
-            plain = len(materials) - 1
         label = f"plants:{k.name}"
         ids = []
-        for i, (v, f, c) in enumerate(k.shapes):
+        for i, (v, f, uv, parts) in enumerate(k.shapes):
             n = compute_normals(np.asarray(v, np.float64), np.asarray(f, np.int64))
-            c8 = np.clip(np.asarray(c, np.float32)[:, :3] * 255 + 0.5, 0, 255).astype(np.uint8)
-            q = g.primitive(v, f, None, None, n)
-            q["attributes"]["COLOR_0"] = g.accessor(np.concatenate([c8, np.full((len(c8), 1), 255, np.uint8)], 1),
-                                                    "VEC4", 5121, normalized=True)
-            q["material"] = plain
-            meshes.append({"name": label if i == 0 else f"{label} {k.labels[i]}", "primitives": [q]})
+            prims = []
+            for mid, v0, v1, f0, f1 in sorted(parts, key=lambda p: p[3] - p[4]):
+                if f1 <= f0:
+                    continue
+                gi, col, textured = material(mid)
+                q = g.primitive(v[v0:v1], np.asarray(f[f0:f1], np.int64) - v0, uv[v0:v1] if textured else None, col,
+                                n[v0:v1])
+                q["material"] = gi
+                prims.append(q)
+            meshes.append({"name": label if i == 0 else f"{label} {k.labels[i]}", "primitives": prims})
             ids.append(len(meshes) - 1)
 
         def inst(data, kind, bounds=False):
@@ -251,7 +255,7 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
     """Writes the level: `ground` (positions, faces, uv, image or None), `water` (positions, faces) or None, the
     placed models (`placed`: items with `model`, `rot` 3x3 for row vectors, scale included, `at` and `size`),
     `boxes` (positions, faces) for those whose model did not read, and the vegetation as instanced kinds
-    (`levelplants.Kind`). Returns counts."""
+    (`levelplants.Kind`) in the same materials. Returns counts."""
     from heat3d_gamefiles.glb import compute_normals
 
     from .modelpack import encode_image
@@ -311,6 +315,17 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
             map_of[k] = image(data, "image/jpeg", 0)
         return map_of[k]
 
+    base_of: dict[bytes, int] = {}
+
+    def base_image(img: np.ndarray, cut: bool) -> int:
+        """A base colour image, written once however many materials draw it (a leaf atlas several trees share)."""
+        h = hashlib.blake2b(img.tobytes(), digest_size=16)
+        h.update(repr((img.shape, cut)).encode())
+        k = h.digest()
+        if k not in base_of:
+            base_of[k] = image(encode_image(img, cut, IMAGE_SIDE), "image/png" if cut else "image/jpeg", 0)
+        return base_of[k]
+
     def material(mid: int) -> tuple:
         if mid not in gl_mat:
             m = models.mats.by_id(mid)
@@ -318,8 +333,7 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
             alpha = float(m.alpha) if m.kind == "blend" else 1.0
             if m.image is not None:
                 cut = m.kind == "mask"
-                pbr["baseColorTexture"] = {"index": image(encode_image(m.image, cut, IMAGE_SIDE),
-                                                          "image/png" if cut else "image/jpeg", 0)}
+                pbr["baseColorTexture"] = {"index": base_image(m.image, cut)}
                 pbr["baseColorFactor"] = [1.0, 1.0, 1.0, alpha]
             else:  # the colour is the primitive's COLOR_0 (glTF multiplies the two)
                 pbr["baseColorFactor"] = [1.0, 1.0, 1.0, alpha]
@@ -384,7 +398,7 @@ def write_level(path: Path, name: str, ground: tuple, water: tuple | None, place
         meshes.append({"primitives": [bp]})
         nodes.append({"name": f"structure:{name}", "mesh": len(meshes) - 1})
         stats["boxes"] = len(boxes[1]) // 12
-    _write_kinds(g, meshes, nodes, materials, kinds or [], stats)
+    _write_kinds(g, meshes, nodes, material, kinds or [], stats)
     gltf = {
         "asset": {"version": "2.0", "generator": "heat3d-reforger-maps", "extras": extras or {}},
         "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes, "meshes": meshes,

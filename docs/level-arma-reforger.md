@@ -107,8 +107,10 @@ viewer draws them in its plants pass, solid, in the shape their distance asks fo
 tree at the model's finest level, as in the game close up. Each level carries the share of the screen's height down to
 which the game draws it (0.5, 0.15, 0.02, then 0); `extras.lodDistances` turns these into metres for a model of the
 placements' typical size in a 1080-pixel view 60 degrees high (a 20 m tree: about 35 m, 115 m and 870 m; a level
-whose share is 0 gets twice the distance before it). The shapes carry no images: each corner is in its material's
-colour (the mean of the image's drawn pixels), so leaf cards show as solid green cards. A tree mirrored by its
+whose share is 0 gets twice the distance before it). The shapes are drawn in their materials as the placed models
+are, one primitive per material: COLOR_0 (the material's colour), TEXCOORD_0 and the base colour image where the
+material has one, leaf cards cut out by their alpha (`alphaMode` MASK at the material's cutoff); each image is
+written once, shared by every kind and placed model that draws it (since 0.12.1, level format 5). A tree mirrored by its
 placement is a kind of its own (`plants:<model> mirrored`). `--trees-as models` draws the vegetation as before 0.12.0;
 `--boxes` leaves it out unless `--trees-as models`.
 

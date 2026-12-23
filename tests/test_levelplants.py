@@ -13,6 +13,7 @@ from heat3d_ext_reforger.levelplants import REF_FOCAL_PX, make_kinds, plant_kind
 from heat3d_ext_reforger.materials import Materials
 
 from .test_enfusion import glb_json, install
+from .test_materials import make_edds
 from .test_models import CUBE, FS, TET, make_xob
 
 FINE = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2], [1, 2, 3]]
@@ -67,8 +68,11 @@ def test_every_tree_lands_where_the_world_stands_it():
             want = plain.shapes[s][0].astype(np.float64) @ np.eye(3)  # model frame
             assert np.allclose(drawn(plain, i, s), (want if s else np.asarray(FINE_POS, float)) @ p.rot + p.at, atol=1e-4)
     assert np.allclose(drawn(mirrored, 0), np.asarray(FINE_POS, float) @ placed[2].rot, atol=1e-5)
-    # Every corner in its material's colour (sRGB), no images.
-    assert np.allclose(plain.shapes[0][2], plain.shapes[0][2][0]) and plain.shapes[0][2][0][0] > plain.shapes[0][2][0][2]
+    # One material run per level, every vertex and face in it; the mirrored kind keeps the runs and the UVs.
+    for kind in kinds:
+        for v, f, uv, parts in kind.shapes:
+            assert len(uv) == len(v) and [p[1:] for p in parts] == [(0, len(v), 0, len(f))]
+    assert plain.shapes[0][3][0][0] == mirrored.shapes[0][3][0][0]
 
 
 def test_distances_follow_the_share_of_the_screen():
@@ -83,7 +87,8 @@ def test_distances_follow_the_share_of_the_screen():
 
 def test_a_sheared_placement_carries_exact_rows():
     shear = np.array([[[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]])
-    (kind,), left = make_kinds("t", shear, [(1.0, 2.0, 3.0)], [(np.array(FINE_POS, float), np.array(FINE), np.zeros((4, 3)))],
+    (kind,), left = make_kinds("t", shear, [(1.0, 2.0, 3.0)],
+                               [(np.array(FINE_POS, float), np.array(FINE), np.zeros((4, 2)), [(0, 0, 4, 0, 5)])],
                                ["lod0"], None)
     assert left == 0 and kind.rows is not None
     assert np.allclose(drawn(kind, 0), np.asarray(FINE_POS, float) @ shear[0].T + (1, 2, 3), atol=1e-5)
@@ -128,3 +133,57 @@ def test_a_world_places_its_trees_as_plants_by_default(tmp_path):
     assert as_models.plants == 0 and as_models.structures == 3
     names = [n["name"] for n in glb_json(tmp_path / "c.glb")["nodes"]]
     assert not any(n.startswith("plants:") for n in names)
+
+
+LEAVES = """MatPBRBasic {
+ BCRMap "{0000000000000041}leaves.edds"
+ OpacityMap "{0000000000000042}cut.edds"
+ AlphaTest 0.4
+ GlobalMapsUVTransform MatUVTransform "{02}" {
+  TilingU 2
+  TilingV 1
+ }
+}"""
+
+
+def test_trees_are_drawn_in_their_textures_with_the_placed_models_images(tmp_path):
+    # A leaf card cut out by its alpha: the kinds carry its image and UVs, MASK at its cutoff; a placed model in
+    # another material with the same image shares that one image.
+    leaves = np.zeros((8, 8, 4), np.uint8)
+    leaves[..., 1] = 160
+    leaves[..., 3] = 255
+    cut = np.repeat(np.array([0, 255], np.uint8), 32).reshape(8, 8, 1).repeat(4, 2)
+    uv = np.array([[0, 0], [1, 0], [0, 1], [1, 1]], float)
+    fs = FS({"leaves.emat": LEAVES.encode(), "hedge.emat": LEAVES.encode(), "leaves.edds": make_edds([leaves]),
+             "cut.edds": make_edds([cut])})
+    mat = ("leaves", "{0000000000000040}leaves.emat")
+    fs["Assets/Vegetation/Bush.xob"] = make_xob([("Scene_Root", -1, (0, 0, 0))], FINE, FINE_POS, uvs=[uv],
+                                                more=[(TET, CUBE)], material=mat)
+    fs["Assets/Props/Hedge.xob"] = make_xob([("Scene_Root", -1, (0, 0, 0))], TET, CUBE, uvs=[uv],
+                                            material=("hedge", "{0000000000000043}hedge.emat"))
+    mats = Materials(fs, 64)
+    placed = [_Placed("Assets/Vegetation/Bush.xob", np.eye(3), (5, 0, 5)),
+              _Placed("Assets/Vegetation/Bush.xob", np.diag([-1.0, 1.0, 1.0]), (9, 0, 2))]
+    kinds = plant_kinds(fs, mats, placed)
+    assert len(kinds) == 2
+    assert np.allclose(kinds[0].shapes[0][2], uv * [2, 1], atol=1e-3)  # the material's tiling laid on
+    models = ObjectModels(fs, mats)
+    hedge = _Placed("Assets/Props/Hedge.xob", np.eye(3), (1, 0, 1), size=2.0)
+    gv = np.array([[0, 0, 0], [30, 0, 0], [0, 0, 30], [30, 0, 30]], np.float32)
+    stats = write_level(tmp_path / "l.glb", "Test", (gv, np.array([[0, 2, 1], [1, 2, 3]]), np.zeros((4, 2), np.float32),
+                        None), None, [hedge], models, None, kinds=kinds)
+    # two materials, one base colour image (and one surface map) for the hedge and both kinds
+    assert stats["plantKinds"] == 2 and stats["materials"] == 2 and stats["images"] <= 2
+    js = glb_json(tmp_path / "l.glb")
+    assert len({json.dumps(m["pbrMetallicRoughness"].get("baseColorTexture")) for m in js["materials"][1:]}) == 1
+    plants = [n for n in js["nodes"] if n["name"].startswith("plants:")]
+    assert len(plants) == 2
+    for node in plants:
+        for mesh in [node["mesh"], *node["extras"]["lods"]]:
+            (prim,) = js["meshes"][mesh]["primitives"]
+            assert {"POSITION", "NORMAL", "COLOR_0", "TEXCOORD_0"} == set(prim["attributes"])
+            assert js["accessors"][prim["attributes"]["TEXCOORD_0"]]["count"] == js["accessors"][prim["attributes"]["POSITION"]]["count"]
+            m = js["materials"][prim["material"]]
+            assert m["alphaMode"] == "MASK" and m["alphaCutoff"] == pytest.approx(0.4) and m["doubleSided"]
+            assert m["pbrMetallicRoughness"]["baseColorTexture"]["index"] == 0
+            assert js["images"][js["textures"][0]["source"]]["mimeType"] == "image/png"
