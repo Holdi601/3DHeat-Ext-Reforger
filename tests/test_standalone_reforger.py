@@ -8,6 +8,7 @@ calls each tiny `addons/data/<map>.pak` one map's archive; the CLI's own
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,14 @@ import pytest
 from heat3d_ext_reforger import enfusion, levels
 from heat3d_ext_reforger.app import entry, paths
 from heat3d_ext_reforger.standalone_spec import SPEC
+
+
+def glb_bytes(payload: bytes = b"") -> bytes:
+    """A whole glTF 2.0 binary carrying `payload` (the app refuses an empty or broken .glb)."""
+    js = b'{"asset":{"version":"2.0"}}' + b" " * 1
+    b = payload + b"\0" * (-len(payload) % 4)
+    body = struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(b), 0x004E4942) + b
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
 
 
 @pytest.fixture
@@ -32,7 +41,7 @@ def game(tmp_path, monkeypatch):
 
     def export_one(install, fs, w, folder, args, log=print):
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{w['id']}.glb").write_bytes(b"glb")
+        (folder / f"{w['id']}.glb").write_bytes(glb_bytes(b"glb"))
         (folder / f"{w['id']}.layouts.json").write_text("{}", encoding="utf-8")
         return 0
 
