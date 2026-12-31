@@ -2,6 +2,16 @@
 
 ## 0.12.1
 
+**On Windows, and you use this program on its own (without the 3DHeat app)? Please download this version once by hand.**
+Versions before this one close when they try to update themselves, and stay the old version.
+
+1. Close the program.
+2. Under **Assets** below, click the file that ends in `windows-x64.zip`.
+3. Unpack it into a new folder and start the program from there. Your settings stay; the old folder can go.
+
+You only do this once: from this version on, the program's own update works. Tools you installed in the 3DHeat app are
+updated by the app; there is nothing to do.
+
 - The instanced trees and plants are drawn in their textures: each level of detail one primitive per material, with
   TEXCOORD_0 and the material's base colour image (leaf cards `alphaMode` MASK at their cutoff), the images shared with
   the placed models' (until now each corner carried its material's mean colour, so leaf cards showed as solid cards).
@@ -12,6 +22,8 @@
 - Resized material maps and model pack pictures keep their colour where alpha is 0 or low: each channel is
   resized on its own (Pillow weights an RGBA picture's colour by its alpha, which darkened colour maps that
   keep roughness there).
+- A check for new maps reads a game's item lists and hashes its big archives again only when the game or the tool changed,
+  and no longer holds the PC up while it runs.
 
 ## 0.12.0
 
