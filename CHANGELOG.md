@@ -2,15 +2,17 @@
 
 ## 0.12.1
 
-**On Windows, and you use this program on its own (without the 3DHeat app)? Please download this version once by hand.**
-Versions before this one close when they try to update themselves, and stay the old version.
+- **Trees and plants look like the game's.** They have their own pictures with cut-out leaves; before, the leaves
+  were solid cards. Extract your maps again to get this.
+- **Textures keep their colours.** Some came out too dark.
+- **Looking for new maps no longer slows the PC down.** Big game files are read again only when the game was
+  updated.
+- **Coming from 0.12.0 or older:** updating inside the old program does not work on Windows. Close it, click the
+  file that ends in `windows-x64.zip` under **Assets** on this page, unpack it into a new folder and start it from
+  there. Your settings stay. You do this only once: after that, updates install themselves. If you use the 3DHeat
+  app, it updates its tools for you.
 
-1. Close the program.
-2. Under **Assets** below, click the file that ends in `windows-x64.zip`.
-3. Unpack it into a new folder and start the program from there. Your settings stay; the old folder can go.
-
-You only do this once: from this version on, the program's own update works. Tools you installed in the 3DHeat app are
-updated by the app; there is nothing to do.
+### Details
 
 - The instanced trees and plants are drawn in their textures: each level of detail one primitive per material, with
   TEXCOORD_0 and the material's base colour image (leaf cards `alphaMode` MASK at their cutoff), the images shared with
